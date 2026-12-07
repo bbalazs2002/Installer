@@ -6,14 +6,15 @@ from collections import deque
 from pathlib import Path
 
 from .app import Context
+from .commands.status import run_status
+from .commands.updates import NO_APPLICATIONS, run_updates
 from .errors import InstallerError
 from .flows_install import Preset, install_flow
 from .github_http import token_expiry_warning
 from .identity import PROGRAM
 from .state import KnownRepo, save_repos
-from .status import collect_status, format_status
 from .ui.base import Item, UiBack, ask_validated
-from .updates import find_updates, format_update_line
+from .updates import format_update_line
 from .validators import is_repo
 
 LOG_TAIL_LINES = 20
@@ -28,24 +29,22 @@ def pending_updates(ctx: Context) -> int:
     if ctx.tokens.load() is None:
         return 0
     try:
-        records = ctx.registry()
-        return sum(1 for u in find_updates(ctx.github(), records) if u.available)
+        return len(run_updates(ctx).available)
     except InstallerError as exc:
         ctx.log.warning(f"Checking for updates failed: {exc}")
         return 0
 
 
 def updates_screen(ctx: Context) -> None:
-    records = ctx.registry()
-    if not records:
-        ctx.ui.message("There are no installed applications yet.", title="Available updates")
+    result = run_updates(ctx)
+    if not result.infos:
+        ctx.ui.message(NO_APPLICATIONS, title="Available updates")
         return
-    infos = find_updates(ctx.github(), records)
     now = ctx.clock()
-    available = [i for i in infos if i.available]
+    available = result.available
     if not available:
         ctx.ui.message(
-            "\n".join(format_update_line(i, now) for i in infos) + "\n\nEverything is up to date.",
+            result.text(now) + "\n\nEverything is up to date.",
             title="Available updates",
         )
         return
@@ -89,12 +88,11 @@ def rollback_screen(ctx: Context) -> None:
 
 
 def status_screen(ctx: Context) -> None:
-    records = ctx.registry()
     with ctx.ui.progress("Status", "Querying the applications...") as bar:
         bar.update(10)
-        statuses = collect_status(records, ctx.docker, ctx.health)
+        result = run_status(ctx)
         bar.update(100)
-    parts = [format_status(statuses), "", _token_line(ctx), "", "Latest log lines:"]
+    parts = [result.text(), "", _token_line(ctx), "", "Latest log lines:"]
     parts += _recent_log_lines(ctx) or ["  (no log)"]
     ctx.ui.message("\n".join(parts), title="Status", scroll=True)
 

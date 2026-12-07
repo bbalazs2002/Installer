@@ -37,6 +37,7 @@ from .state import (
 )
 from .tokenstore import TokenStore
 from .ui.base import Item, Ui, UiBack
+from .ui.channel import UiChannel
 from .vault import Vault
 from .wizard import InteractiveEnvConfigurator, open_vault_interactive
 
@@ -112,7 +113,7 @@ class Context:
         deps = Deps(
             github=self.github(),
             docker=self.docker,
-            ui=self.ui,
+            channel=UiChannel(self.ui),
             log=self.log,
             state_dir=self.paths.state_dir,
             env=configurator,

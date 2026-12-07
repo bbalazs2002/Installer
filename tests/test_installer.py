@@ -32,6 +32,7 @@ from installer.state import (
     load_installs,
 )
 from installer.ui.base import UiBack
+from installer.ui.channel import UiChannel
 from installer.ui.scripted import ScriptedUi
 from installer.versions import Version
 
@@ -105,7 +106,7 @@ class InstallerTestCase(unittest.TestCase):
         self.deps = Deps(
             github=self.github,
             docker=self.docker,
-            ui=self.ui,
+            channel=UiChannel(self.ui),
             log=self.log,
             state_dir=self.state_dir,
             env=DefaultEnvConfigurator(self.log.redactor),

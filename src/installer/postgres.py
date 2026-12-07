@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from .backup import PRE_RESTORE, backup_filename, create_private_file
+from .channel import Channel, Decision, Question
 from .docker import ContainerInfo, Docker, DockerError, ExecResult
 from .envfile import generate_secret, update_env_file
 from .errors import InstallerError, UserAbort
@@ -341,9 +342,13 @@ class PostgresOps(DatabaseOps):
         *,
         vault_provider: Callable[[], Vault | None] | None = None,
         clock: Callable[[], datetime] = _utcnow,
+        channel: Channel | None = None,
     ) -> None:
+        from .ui.channel import UiChannel
+
         self._docker = docker
-        self._ui = ui
+        self._ui = ui  # only used by the interactive creation of the database
+        self._channel: Channel = channel or UiChannel(ui)
         self._log = log
         self._vault_provider = vault_provider
         self._clock = clock
@@ -509,7 +514,7 @@ class PostgresOps(DatabaseOps):
         try:
             vault = self._vault_provider()
             if vault is None:
-                self._ui.message(
+                self._channel.notify(
                     "The database password was not saved to the vault; only .env.production "
                     "contains it.",
                     title="Vault",
@@ -518,7 +523,7 @@ class PostgresOps(DatabaseOps):
             vault.set(installation, VAULT_PASSWORD_NAME, password)
             vault.save()
         except VaultError as exc:
-            self._ui.message(
+            self._channel.notify(
                 f"Saving the database password to the vault failed ({exc}).",
                 title="Vault",
             )
@@ -555,11 +560,14 @@ class PostgresOps(DatabaseOps):
         except (PostgresError, DockerError) as exc:
             path.unlink(missing_ok=True)
             self._log.error(f"Database backup failed: {exc}")
-            self._ui.message(f"The database backup failed: {exc}", title="Backup")
-            if self._ui.confirm(
-                "Continue without a backup? (If something goes wrong there will be nothing to roll back to.)",
-                title="Backup",
-                default=False,
+            self._channel.notify(f"The database backup failed: {exc}", title="Backup")
+            if self._channel.ask(
+                Question(
+                    Decision.CONTINUE_WITHOUT_BACKUP,
+                    "Continue without a backup? (If something goes wrong there will be "
+                    "nothing to roll back to.)",
+                    title="Backup",
+                )
             ):
                 return None
             raise UserAbort("Without a backup the operation stops.") from exc
@@ -572,13 +580,16 @@ class PostgresOps(DatabaseOps):
         self, info: DatabaseInfo, backup: Path, prepare: Callable[[], None] | None = None
     ) -> None:
         """Replace the database with ``backup``. Needs the database name typed in full."""
-        ui = self._ui
-        typed = ui.text(
-            f"The contents of the database {info.name} will be OVERWRITTEN with the backup {backup.name}. "
-            f"To continue, type the database name: {info.name}",
-            title="Restore the database",
+        confirmed = self._channel.ask(
+            Question(
+                Decision.RESTORE_DATABASE,
+                f"The contents of the database {info.name} will be OVERWRITTEN with the backup "
+                f"{backup.name}. To continue, type the database name: {info.name}",
+                title="Restore the database",
+                expected=info.name,
+            )
         )
-        if typed.strip() != info.name:
+        if not confirmed:
             raise UserAbort("The name does not match; the restore was cancelled.")
 
         # A safety net first: the current state, so the restore itself can be undone.

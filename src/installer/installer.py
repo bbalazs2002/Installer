@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .backup import backup_refs, offer_retention
+from .channel import Channel, Decision, Option, Question
 from .composediff import review_compose, review_new_compose
 from .docker import Docker, DockerError
 from .envconfig import EnvConfigurator
@@ -49,7 +50,6 @@ from .state import (
     save_installs,
     upsert_install,
 )
-from .ui.base import Item, Ui, UiBack
 from .versions import Version
 from .volumebackup import VolumeBackups
 from .volumes import (
@@ -163,7 +163,7 @@ def _utcnow() -> datetime:
 class Deps:
     github: GitHub
     docker: Docker
-    ui: Ui
+    channel: Channel
     log: Logger
     state_dir: Path  # the installer directory: installs.json, .lock
     env: EnvConfigurator
@@ -442,7 +442,7 @@ class Installer:
             data = self.installed_data(target)
         except InstallerError:
             return 0
-        helper = VolumeBackups(self.d.docker, self.d.ui, self.d.log)
+        helper = VolumeBackups(self.d.docker, self.d.channel, self.d.log)
         total = 0
         for volume in data.volumes:
             if volume.spec.backup:
@@ -455,11 +455,13 @@ class Installer:
         if confirmation is None:
             return
         if confirmation.kind is ConfirmKind.CONFIRM:
-            if not self.d.ui.confirm(confirmation.prompt):
+            if not self.d.channel.ask(Question(Decision.CONFIRM_PLAN, confirmation.prompt)):
                 raise UserAbort("The user cancelled the operation.")
             return
-        typed = self.d.ui.text(confirmation.prompt)
-        if not confirmation.accepts(typed):
+        question = Question(
+            Decision.CONFIRM_PLAN, confirmation.prompt, expected=confirmation.phrase
+        )
+        if not self.d.channel.ask(question):
             raise UserAbort("The confirmation word does not match; operation cancelled.")
 
     # ------------------------------------------------------------------ install/update
@@ -562,13 +564,17 @@ class Installer:
             self._review_new_compose(run, new_text, check)
             return
         if review.identical:
-            self.d.ui.message("The docker-compose file did not change.", title="Compose review")
+            self.d.channel.notify("The docker-compose file did not change.", title="Compose review")
             return
-        self.d.ui.message(review.diff, title="Changes to the docker-compose file", scroll=True)
+        self.d.channel.notify(review.diff, title="Changes to the docker-compose file", scroll=True)
         self.d.log.info("Compose diff:\n" + review.diff)
-        if review.needs_confirmation and not self.d.ui.confirm(
-            "The release may contain a dangerous setting (the lines marked !!). Continue anyway?",
-            title="Compose review",
+        if review.needs_confirmation and not self.d.channel.ask(
+            Question(
+                Decision.ACCEPT_COMPOSE,
+                "The release may contain a dangerous setting (the lines marked !!). "
+                "Continue anyway?",
+                title="Compose review",
+            )
         ):
             raise UserAbort("The user rejected the changes to the compose file.")
 
@@ -639,9 +645,13 @@ class Installer:
             lines += [f"  !! {line}" for line in review.flagged]
         if not lines:
             return
-        self.d.ui.message("\n".join(lines), title="Compose review", scroll=True)
+        self.d.channel.notify("\n".join(lines), title="Compose review", scroll=True)
         self.d.log.info("New installation compose review:\n" + "\n".join(lines))
-        if not self.d.ui.confirm("Continue with these settings?", title="Compose review"):
+        if not self.d.channel.ask(
+            Question(
+                Decision.ACCEPT_COMPOSE, "Continue with these settings?", title="Compose review"
+            )
+        ):
             raise UserAbort("The user rejected the compose file.")
 
     def _previous_names(self, run: _Run) -> set[str]:
@@ -702,7 +712,7 @@ class Installer:
         if database is None and not volumes:
             return
         run.auto_delete_backups = offer_retention(
-            d.ui,
+            d.channel,
             d.log,
             run.layout.backups,
             auto_delete=prior.auto_delete_old_backups,
@@ -761,7 +771,7 @@ class Installer:
         if not wanted:
             return []
         self._stop_for_backup(run, data)
-        run.volume_backups = VolumeBackups(self.d.docker, self.d.ui, self.d.log).backup_all(
+        run.volume_backups = VolumeBackups(self.d.docker, self.d.channel, self.d.log).backup_all(
             wanted, data.image, prior.version, run.layout.backups, now
         )
         return run.volume_backups
@@ -875,7 +885,7 @@ class Installer:
         deadline = started + manifest.health_timeout_seconds
         last = "not responding yet"
         tick = 0
-        with d.ui.progress("Health check", f"{manifest.display_name} is starting...") as bar:
+        with d.channel.progress("Health check", f"{manifest.display_name} is starting...") as bar:
             while True:
                 try:
                     response = d.health(url)
@@ -914,21 +924,22 @@ class Installer:
         logs = self._logs(manifest, compose_file, layout, _FAILURE_LOG_LINES)
         d.log.error(f"Start failed: {problem}")
         d.log.output(logs)
-        d.ui.message(
+        d.channel.notify(
             f"{manifest.display_name} {run.version}: {problem}\n\nContainer log:\n{logs}",
             title="Start failed",
             scroll=True,
         )
 
         items, can_restore_data = self._recovery_items(run)
-        try:
-            choice = d.ui.menu(
-                "What now?",
-                items,
-                text="The installer never restores anything without your confirmation.",
-            )
-        except UiBack:
-            choice = "keep"
+        choice = d.channel.choose(
+            Question(
+                Decision.RECOVERY,
+                "The installer never restores anything without your confirmation.",
+                title="What now?",
+            ),
+            items,
+            safe="keep",
+        )
 
         if choice in ("rollback", "rollback_restore"):
             self._rollback(run, restore_data=choice == "rollback_restore" and can_restore_data)
@@ -945,9 +956,9 @@ class Installer:
             "The current link did not change."
         )
 
-    def _recovery_items(self, run: _Run) -> tuple[list[Item], bool]:
+    def _recovery_items(self, run: _Run) -> tuple[list[Option], bool]:
         prior = run.prior
-        items: list[Item] = []
+        items: list[Option] = []
         can_restore_data = False
         if prior is not None and prior.version != str(run.version):
             previous_dir = run.layout.release_dir(prior.version)
@@ -962,20 +973,20 @@ class Installer:
                 volume_backup = bool(run.volume_backups)
                 if not migrated:
                     items.append(
-                        Item("rollback", f"Roll back to the previous release ({prior.version})")
+                        Option("rollback", f"Roll back to the previous release ({prior.version})")
                     )
                 if (migrated and db_backup) or (not migrated and volume_backup):
                     can_restore_data = True
                     items.append(
-                        Item(
+                        Option(
                             "rollback_restore",
                             f"Previous release ({prior.version}) + restore the data "
                             "(database, volumes) from the backup",
                         )
                     )
-        items.append(Item("keep", "Keep the failure for inspection"))
+        items.append(Option("keep", "Keep the failure for inspection"))
         if run.prior is None:
-            items.append(Item("stop", "Stop the container"))
+            items.append(Option("stop", "Stop the container"))
         return items, can_restore_data
 
     def _rollback(self, run: _Run, *, restore_data: bool) -> None:
@@ -1001,7 +1012,7 @@ class Installer:
             if run.backup_path is not None and prior.database is not None and d.db is not None:
                 d.db.restore(prior.database, run.backup_path)
             if run.volume_backups:
-                VolumeBackups(d.docker, d.ui, d.log).restore_all(
+                VolumeBackups(d.docker, d.channel, d.log).restore_all(
                     run.volume_backups,
                     f"{prior_manifest.image_name}:{prior_version.image_tag}",
                     app_name=prior_manifest.name,
@@ -1166,7 +1177,7 @@ class Installer:
                 except DockerError as exc:
                     d.log.warning(f"Stopping the application for the backup failed: {exc}")
             try:
-                made = VolumeBackups(d.docker, d.ui, d.log).backup_all(
+                made = VolumeBackups(d.docker, d.channel, d.log).backup_all(
                     wanted, data.image, data.info.version, data.layout.backups, now
                 )
             finally:
@@ -1202,7 +1213,7 @@ class Installer:
                     raise InstallerError(
                         "The installed release does not use the volume(s): " + ", ".join(missing)
                     )
-                VolumeBackups(d.docker, d.ui, d.log).restore_all(
+                VolumeBackups(d.docker, d.channel, d.log).restore_all(
                     [(by_name[name], path) for name, path in choice.volumes],
                     data.image,
                     app_name=data.manifest.name,
@@ -1289,7 +1300,7 @@ class Installer:
                 backups=backup_refs(layout.backups, info.database.name) if info.database else (),
             )
         )
-        d.ui.message(format_plan(plan), title="Roll back", scroll=True)
+        d.channel.notify(format_plan(plan), title="Roll back", scroll=True)
         if not plan.can_proceed:
             raise InstallerError("The rollback cannot be carried out: " + "; ".join(plan.blockers))
         self.confirm_plan(plan)
@@ -1329,7 +1340,7 @@ class Installer:
         if not show_progress:
             self.d.github.download_asset(repo, asset, dest)
             return
-        with self.d.ui.progress("Download", name) as bar:
+        with self.d.channel.progress("Download", name) as bar:
             self.d.github.download_asset(
                 repo,
                 asset,

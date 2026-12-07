@@ -6,6 +6,7 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USER_ABORT = 2
 EXIT_MISSING_PREREQUISITE = 3
+EXIT_NEEDS_HUMAN = 4  # a non-interactive run reached a decision only a person may make
 
 
 class InstallerError(Exception):

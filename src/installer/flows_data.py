@@ -18,6 +18,7 @@ from .errors import InstallerError
 from .installer import InstalledData, RestoreChoice
 from .state import save_install_info
 from .ui.base import Item, UiBack
+from .ui.channel import UiChannel
 
 
 def backup_menu(ctx: Context) -> None:
@@ -139,7 +140,7 @@ def _retention(ctx: Context, path: str, *, force: bool) -> None:
         ctx.ui.message("There are no backups.", title="Backups")
         return
     flag = offer_retention(
-        ctx.ui,
+        UiChannel(ctx.ui),
         ctx.log,
         layout.backups,
         auto_delete=info.auto_delete_old_backups,

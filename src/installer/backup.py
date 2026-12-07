@@ -23,9 +23,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .channel import Channel, Decision, Option, Question
 from .logging_ import Logger
 from .plan import BackupRef
-from .ui.base import Item, Ui
 
 RETENTION_DAYS = 365
 PRE_RESTORE = "pre-restore"
@@ -217,7 +217,7 @@ def _megabytes(size: int) -> str:
 
 
 def offer_retention(
-    ui: Ui,
+    channel: Channel,
     log: Logger,
     directory: Path,
     *,
@@ -240,17 +240,19 @@ def offer_retention(
         return True
 
     total = sum(f.size for f in old)
-    choice = ui.menu(
-        "Old backups",
-        [
-            Item("now", "Delete now"),
-            Item("later", "Not now"),
-            Item("always", "Delete now, and always delete the ones older than a year"),
-        ],
-        text=(
+    choice = channel.choose(
+        Question(
+            Decision.RETENTION,
             f"{len(old)} backup(s) (total {_megabytes(total)} MB) are older than a year. "
-            "Delete them?\n(The newest backup of the database and of each volume is always kept.)"
+            "Delete them?\n(The newest backup of the database and of each volume is always kept.)",
+            title="Old backups",
         ),
+        [
+            Option("now", "Delete now"),
+            Option("later", "Not now"),
+            Option("always", "Delete now, and always delete the ones older than a year"),
+        ],
+        safe="later",
         default="now",
     )
     if choice == "later":

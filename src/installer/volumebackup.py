@@ -19,10 +19,10 @@ from datetime import datetime
 from pathlib import Path
 
 from .backup import PRE_RESTORE, create_private_file, volume_backup_filename
+from .channel import Channel, Decision, Question
 from .docker import Docker, DockerError, HelperMount
 from .errors import InstallerError, UserAbort
 from .logging_ import Logger
-from .ui.base import Ui
 from .volumes import ResolvedVolume
 
 DATA_MOUNT = "/data"
@@ -58,9 +58,9 @@ def _read_back(path: Path) -> None:
 class VolumeBackups:
     """Volume backup and restore with the same safeguards as the database backup."""
 
-    def __init__(self, docker: Docker, ui: Ui, log: Logger) -> None:
+    def __init__(self, docker: Docker, channel: Channel, log: Logger) -> None:
         self._docker = docker
-        self._ui = ui
+        self._channel = channel
         self._log = log
 
     # ------------------------------------------------------------------------ backup
@@ -115,14 +115,16 @@ class VolumeBackups:
                 created.append((volume, self.archive(volume, image, version, directory, now)))
             except (VolumeBackupError, DockerError) as exc:
                 self._log.error(f"Volume backup failed ({volume.name}): {exc}")
-                self._ui.message(
+                self._channel.notify(
                     f"The backup of the volume {volume.name} failed: {exc}", title="Backup"
                 )
-                if not self._ui.confirm(
-                    f"Continue without a backup of the volume {volume.name}? "
-                    "(If something goes wrong its data cannot be restored.)",
-                    title="Backup",
-                    default=False,
+                if not self._channel.ask(
+                    Question(
+                        Decision.CONTINUE_WITHOUT_BACKUP,
+                        f"Continue without a backup of the volume {volume.name}? "
+                        "(If something goes wrong its data cannot be restored.)",
+                        title="Backup",
+                    )
                 ):
                     raise UserAbort("Without a backup the operation stops.") from exc
         return created
@@ -147,12 +149,16 @@ class VolumeBackups:
         if not items:
             return
         names = ", ".join(volume.name for volume, _ in items)
-        typed = self._ui.text(
-            f"The contents of the volume(s) {names} will be OVERWRITTEN with the backup. "
-            f"To continue, type the application name: {app_name}",
-            title="Restore the volumes",
+        confirmed = self._channel.ask(
+            Question(
+                Decision.RESTORE_VOLUMES,
+                f"The contents of the volume(s) {names} will be OVERWRITTEN with the backup. "
+                f"To continue, type the application name: {app_name}",
+                title="Restore the volumes",
+                expected=app_name,
+            )
         )
-        if typed.strip() != app_name:
+        if not confirmed:
             raise UserAbort("The name does not match; the restore was cancelled.")
         for volume, _ in items:
             try:

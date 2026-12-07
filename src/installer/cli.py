@@ -9,20 +9,21 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import sys
-import tempfile
 from collections.abc import Callable, Sequence
-from pathlib import Path
 
 from . import __version__
 from .app import Context, run_menu
-from .backup import backup_refs
+from .channel import NeedsHuman
+from .commands.plan import run_plan
+from .commands.status import run_status
+from .commands.updates import run_updates
 from .docker import Docker
 from .docker_cli import SubprocessDocker
 from .errors import (
     EXIT_ERROR,
     EXIT_MISSING_PREREQUISITE,
+    EXIT_NEEDS_HUMAN,
     EXIT_OK,
     EXIT_USER_ABORT,
     InstallerError,
@@ -36,15 +37,11 @@ from .health import HealthChecker, http_health
 from .identity import LEGACY_PYZ_NAME, program_name
 from .logging_ import Logger, Redactor
 from .paths import Paths, default_paths
-from .plan import PlanRequest, build_plan, format_plan
 from .selfupdate import migrate_legacy_name, running_pyz
-from .state import inspect_target, load_install_info
-from .status import collect_status
 from .tokenstore import TokenStore
 from .ui.base import Ui, UiBack
 from .ui.batch import BatchUi
 from .ui.whiptail import WhiptailUi
-from .updates import find_updates, format_update_line
 from .versions import Version, VersionError
 
 
@@ -139,6 +136,10 @@ def main(
             return _plan(ctx, args.repo, args.version, args.target)
     except UiBack:
         return EXIT_OK
+    except NeedsHuman as exc:
+        log.info(str(exc))
+        print(str(exc), file=sys.stderr)
+        return EXIT_NEEDS_HUMAN
     except UserAbort as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_USER_ABORT
@@ -189,26 +190,16 @@ def _require_state_dir(paths: Paths) -> None:
 
 
 def _status(ctx: Context, *, as_json: bool) -> int:
-    statuses = collect_status(ctx.registry(), ctx.docker, ctx.health)
+    result = run_status(ctx)
     if as_json:
-        print(
-            json.dumps({"installs": [s.to_json() for s in statuses]}, indent=2, ensure_ascii=False)
-        )
-        return EXIT_OK
-    from .status import format_status
-
-    print(format_status(statuses))
+        print(json.dumps(result.to_json(), indent=2, ensure_ascii=False))
+    else:
+        print(result.text())
     return EXIT_OK
 
 
 def _updates(ctx: Context) -> int:
-    records = ctx.registry()
-    if not records:
-        print("There are no installed applications yet.")
-        return EXIT_OK
-    now = ctx.clock()
-    for info in find_updates(ctx.github(), records):
-        print(format_update_line(info, now))
+    print(run_updates(ctx).text(ctx.clock()))
     return EXIT_OK
 
 
@@ -217,45 +208,9 @@ def _plan(ctx: Context, repo: str, version_text: str, target_text: str) -> int:
         version = Version.parse(version_text)
     except VersionError as exc:
         return _fail(str(exc))
-    github = ctx.github()
-    release = next((r for r in github.list_releases(repo) if r.version == version), None)
-    if release is None:
-        return _fail(f"Release {version} was not found in {repo}.")
-
-    target = Path(os.path.realpath(target_text))
-    ctx.paths.tmp_dir.mkdir(parents=True, exist_ok=True)
-    work_dir = Path(tempfile.mkdtemp(prefix="plan-", dir=ctx.paths.tmp_dir))
-    try:
-        installer = ctx.installer()
-        meta = installer.fetch_metadata(repo, release, work_dir)
-        existing = load_install_info(target) if target.is_dir() else None
-        plan = build_plan(
-            PlanRequest(
-                repo=repo,
-                version=version,
-                target=str(target),
-                manifest=meta.manifest,
-                target_state=inspect_target(target),
-                registry=ctx.registry(),
-                requested_migrations=meta.migrations,
-                backups=(
-                    backup_refs(target / "backups", existing.database.name)
-                    if existing and existing.database
-                    else ()
-                ),
-            )
-        )
-        port = (existing.port if existing and existing.port else None) or meta.manifest.port_default
-        problems = installer.preflight(meta, release, target, kind=plan.kind, port=port)
-    finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
-
-    print(format_plan(plan))
-    if problems:
-        print("\nPre-checks:")
-        for problem in problems:
-            print(f"  ✗ {problem}")
-    return EXIT_OK if plan.can_proceed and not problems else EXIT_ERROR
+    result = run_plan(ctx, repo, version, target_text)
+    print(result.text())
+    return EXIT_OK if result.can_proceed else EXIT_ERROR
 
 
 if __name__ == "__main__":

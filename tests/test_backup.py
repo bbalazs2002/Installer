@@ -19,6 +19,7 @@ from installer.backup import (
     volume_backup_filename,
 )
 from installer.logging_ import Logger
+from installer.ui.channel import UiChannel
 from installer.ui.scripted import ScriptedUi
 
 NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
@@ -124,7 +125,7 @@ class RetentionTests(BackupTestCase):
     def test_nothing_old_means_no_question(self) -> None:
         self.make("investment-0.1.0-20261101T000000Z.dump", age_days=5)
         ui = ScriptedUi()
-        flag = offer_retention(ui, self.log, self.dir, auto_delete=False, now=NOW)
+        flag = offer_retention(UiChannel(ui), self.log, self.dir, auto_delete=False, now=NOW)
         self.assertFalse(flag)
         self.assertEqual(ui.calls, [])
 
@@ -136,7 +137,7 @@ class RetentionTests(BackupTestCase):
     def test_question_shows_count_and_size(self) -> None:
         self.old_setup()
         ui = ScriptedUi(["later"])
-        offer_retention(ui, self.log, self.dir, auto_delete=False, now=NOW)
+        offer_retention(UiChannel(ui), self.log, self.dir, auto_delete=False, now=NOW)
         text = ui.calls[0].text
         self.assertIn("1 backup(s)", text)
         self.assertIn("3.0 MB", text)
@@ -145,28 +146,38 @@ class RetentionTests(BackupTestCase):
     def test_choices(self) -> None:
         path = self.old_setup()
         ui = ScriptedUi(["later"])
-        self.assertFalse(offer_retention(ui, self.log, self.dir, auto_delete=False, now=NOW))
+        self.assertFalse(
+            offer_retention(UiChannel(ui), self.log, self.dir, auto_delete=False, now=NOW)
+        )
         self.assertTrue(path.exists())
 
         ui = ScriptedUi(["now"])
-        self.assertFalse(offer_retention(ui, self.log, self.dir, auto_delete=False, now=NOW))
+        self.assertFalse(
+            offer_retention(UiChannel(ui), self.log, self.dir, auto_delete=False, now=NOW)
+        )
         self.assertFalse(path.exists())
 
         path = self.old_setup()
         ui = ScriptedUi(["always"])
-        self.assertTrue(offer_retention(ui, self.log, self.dir, auto_delete=False, now=NOW))
+        self.assertTrue(
+            offer_retention(UiChannel(ui), self.log, self.dir, auto_delete=False, now=NOW)
+        )
         self.assertFalse(path.exists())
 
     def test_auto_delete_is_silent_unless_forced(self) -> None:
         path = self.old_setup()
         ui = ScriptedUi()
-        self.assertTrue(offer_retention(ui, self.log, self.dir, auto_delete=True, now=NOW))
+        self.assertTrue(
+            offer_retention(UiChannel(ui), self.log, self.dir, auto_delete=True, now=NOW)
+        )
         self.assertFalse(path.exists())
         self.assertEqual(ui.calls, [])
 
         self.old_setup()
         ui = ScriptedUi(["later"])
-        flag = offer_retention(ui, self.log, self.dir, auto_delete=True, now=NOW, force_prompt=True)
+        flag = offer_retention(
+            UiChannel(ui), self.log, self.dir, auto_delete=True, now=NOW, force_prompt=True
+        )
         self.assertTrue(flag)  # asking again does not switch the setting off
         self.assertEqual(len(ui.calls), 1)
 
@@ -175,7 +186,7 @@ class RetentionTests(BackupTestCase):
         mine = self.make("investment-0.1.0-20200101T000000Z.dump", age_days=800)
         other = self.make("other-0.1.0-20200101T000000Z.dump", age_days=800)
         offer_retention(
-            ScriptedUi(["now"]),
+            UiChannel(ScriptedUi(["now"])),
             self.log,
             self.dir,
             auto_delete=False,
@@ -289,7 +300,9 @@ class NewestIsAlwaysKeptTests(BackupTestCase):
         old_tar = self.make("uploads-0.1.0-20200101T000000Z.tar.gz", age_days=900)
         new_dump = self.make("investment-0.2.0-20261110T000000Z.dump", age_days=9)
         new_tar = self.make("uploads-0.2.0-20261110T000000Z.tar.gz", age_days=9)
-        offer_retention(ScriptedUi(["now"]), self.log, self.dir, auto_delete=False, now=NOW)
+        offer_retention(
+            UiChannel(ScriptedUi(["now"])), self.log, self.dir, auto_delete=False, now=NOW
+        )
         self.assertFalse(old_dump.exists() or old_tar.exists())
         self.assertTrue(new_dump.exists() and new_tar.exists())
 
@@ -297,13 +310,15 @@ class NewestIsAlwaysKeptTests(BackupTestCase):
         self.make("investment-0.1.0-20200101T000000Z.dump", age_days=900)
         self.make("investment-0.2.0-20210101T000000Z.dump", age_days=800)
         ui = ScriptedUi(["later"])
-        offer_retention(ui, self.log, self.dir, auto_delete=False, now=NOW)
+        offer_retention(UiChannel(ui), self.log, self.dir, auto_delete=False, now=NOW)
         self.assertIn("newest backup", ui.calls[0].text)
 
     def test_nothing_is_asked_when_only_the_protected_file_is_old(self) -> None:
         self.make("investment-0.1.0-20200101T000000Z.dump", age_days=900)
         ui = ScriptedUi()
-        self.assertFalse(offer_retention(ui, self.log, self.dir, auto_delete=False, now=NOW))
+        self.assertFalse(
+            offer_retention(UiChannel(ui), self.log, self.dir, auto_delete=False, now=NOW)
+        )
         self.assertEqual(ui.calls, [])
 
 

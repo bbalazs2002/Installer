@@ -8,18 +8,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .app import Context
-from .backup import backup_refs
+from .commands.plan import default_port, existing_install, find_release, make_plan
 from .errors import InstallerError, UserAbort
 from .github import GitHub, Release
 from .installer import InstallJob, InstallResult
 from .manifest import Manifest
-from .plan import PlanRequest, build_plan, format_plan
-from .state import KnownRepo, inspect_target, load_install_info, save_repos
+from .state import KnownRepo, save_repos
 from .targets import validate_target
 from .ui.base import Item, UiBack, ask_validated
 from .updates import format_age
 from .validators import is_repo
-from .versions import Version
 
 OTHER_REPO = "__other__"
 TOGGLE_PRERELEASES = "__toggle__"
@@ -41,7 +39,7 @@ def install_flow(ctx: Context, preset: Preset | None = None) -> None:
     ctx.paths.tmp_dir.mkdir(parents=True, exist_ok=True)
 
     release = (
-        _find_release(github, repo, preset.tag) if preset else _choose_release(ctx, github, repo)
+        find_release(github, repo, tag=preset.tag) if preset else _choose_release(ctx, github, repo)
     )
     installer = ctx.installer()
 
@@ -56,40 +54,20 @@ def install_flow(ctx: Context, preset: Preset | None = None) -> None:
             ui.message("\n".join(manifest.warnings), title="Warnings from deploy.json")
 
         target = _choose_target(ctx, manifest, repo, preset)
-        existing = load_install_info(target)
+        existing = existing_install(target)
         port = int(
             ask_validated(
                 ui,
                 "Which port should the application listen on (127.0.0.1 only)?",
                 _port_error,
                 title="Port",
-                default=str(
-                    (existing.port if existing and existing.port else None) or manifest.port_default
-                ),
+                default=str(default_port(manifest, existing)),
             )
         )
-        plan = build_plan(
-            PlanRequest(
-                repo=repo,
-                version=_version(release),
-                target=str(target),
-                manifest=manifest,
-                target_state=inspect_target(target),
-                registry=ctx.registry(),
-                requested_migrations=meta.migrations,
-                backups=(
-                    backup_refs(target / "backups", existing.database.name)
-                    if existing and existing.database
-                    else ()
-                ),
-            )
-        )
-        problems = installer.preflight(meta, release, target, kind=plan.kind, port=port)
-        text = format_plan(plan)
-        if problems:
-            text += "\n\nPre-checks:\n" + "\n".join(f"  ✗ {p}" for p in problems)
-        ui.message(text, title="Plan", scroll=True)
-        if not plan.can_proceed or problems:
+        planned = make_plan(ctx, installer, repo, release, meta, target, port)
+        plan = planned.plan
+        ui.message(planned.text(), title="Plan", scroll=True)
+        if not planned.can_proceed:
             return
 
         choice = ui.menu(
@@ -117,13 +95,6 @@ def _port_error(value: str) -> str | None:
     return "The port must be a number between 1 and 65535."
 
 
-def _version(release: Release) -> Version:
-    version = release.version
-    if version is None:
-        raise InstallerError(f"The tag {release.tag} is not a valid version (SemVer).")
-    return version
-
-
 def _choose_repo(ctx: Context) -> str:
     known = ctx.known_repos()
     installed = {r.repo for r in ctx.registry()}
@@ -138,13 +109,6 @@ def _choose_repo(ctx: Context) -> str:
         lambda v: None if is_repo(v.strip()) else "The format is owner/repo.",
         title="Another repository",
     ).strip()
-
-
-def _find_release(github: GitHub, repo: str, tag: str) -> Release:
-    for release in github.list_releases(repo):
-        if release.tag == tag:
-            return release
-    raise InstallerError(f"Release {tag} was not found in {repo}.")
 
 
 def _choose_release(ctx: Context, github: GitHub, repo: str) -> Release:

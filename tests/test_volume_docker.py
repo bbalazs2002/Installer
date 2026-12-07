@@ -18,6 +18,7 @@ from installer.docker import DockerError
 from installer.docker_cli import SubprocessDocker
 from installer.logging_ import Logger
 from installer.manifest import VolumeSpec
+from installer.ui.channel import UiChannel
 from installer.ui.scripted import ScriptedUi
 from installer.volumebackup import VolumeBackupError, VolumeBackups, measure_volume
 from installer.volumes import ResolvedVolume
@@ -50,7 +51,7 @@ class RealVolumeTests(unittest.TestCase):
         self.docker = SubprocessDocker()
         self.ui = ScriptedUi()
         self.log = Logger(None)
-        self.volumes = VolumeBackups(self.docker, self.ui, self.log)
+        self.volumes = VolumeBackups(self.docker, UiChannel(self.ui), self.log)
 
     def make_volume(self) -> ResolvedVolume:
         name = f"installer-test-{secrets.token_hex(4)}"
