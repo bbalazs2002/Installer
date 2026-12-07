@@ -1,24 +1,23 @@
-"""Menu flow 5: backups of the database and the data volumes (specification 5.5)."""
+"""Menu flow 5: backups of the database and the data volumes (specification 5.5).
+
+Only the choosing and the showing happen here; the operations are in
+:mod:`installer.commands.backups`.
+"""
 
 from __future__ import annotations
 
-from dataclasses import replace
-from pathlib import Path
-
 from .app import Context, run_action
-from .backup import (
-    KIND_DATABASE,
-    BackupFile,
-    BackupSet,
-    group_sets,
-    list_all_backups,
-    offer_retention,
+from .backup import KIND_DATABASE, BackupFile
+from .commands.backups import (
+    run_backup,
+    run_cleanup,
+    run_list,
+    run_restore,
+    set_key,
 )
-from .errors import InstallerError
-from .installer import InstalledData, RestoreChoice
-from .state import save_install_info
 from .ui.base import Item, UiBack
-from .ui.channel import UiChannel
+
+__all__ = ["backup_menu", "set_key"]
 
 
 def backup_menu(ctx: Context) -> None:
@@ -38,53 +37,23 @@ def backup_menu(ctx: Context) -> None:
         except UiBack:
             return
         action = {"backup": _backup_now, "restore": _restore, "cleanup": _cleanup}[choice]
-        run_action(ctx, lambda c, a=action: a(c, record.path, record.name))  # type: ignore[misc]
+        run_action(ctx, lambda c, a=action: a(c, record.path))  # type: ignore[misc]
 
 
-def _data(ctx: Context, path: str) -> InstalledData:
-    data = ctx.installer().installed_data(Path(path))
-    if data.info.database is None and not data.volumes:
-        raise InstallerError("This installation has no database and no data volumes.")
-    return data
-
-
-def _database_name(data: InstalledData) -> str | None:
-    return data.info.database.name if data.info.database is not None else None
-
-
-def set_key(backup_set: BackupSet) -> str:
-    return f"{backup_set.created}|{backup_set.version}"
-
-
-def _backup_now(ctx: Context, path: str, name: str) -> None:
-    data = _data(ctx, path)
-    wanted = [v for v in data.volumes if v.spec.backup]
-    stop_app = False
-    if wanted:
-        stop_app = ctx.ui.confirm(
-            "Stop the application while the volumes are copied?\n"
-            "Recommended: the copy is then consistent. The application is unavailable for the "
-            "time the copy takes and is started again afterwards.",
-            title="Backup",
-            default=True,
-        )
-    dump, archives, problem = ctx.installer().backup_now(Path(path), stop_app=stop_app)
-    if dump is None and not archives:
+def _backup_now(ctx: Context, path: str) -> None:
+    result = run_backup(ctx, path)  # asks whether to stop the application, if volumes exist
+    if not result.made:
         ctx.ui.message("You continued without a backup; none was made.", title="Backup")
         return
-    created = [p for p in (dump, *archives) if p is not None]
-    ctx.log.info(f"{name}: manual backup: " + ", ".join(p.name for p in created))
-    lines = ["The backup was created:"] + [str(p) for p in created]
-    if problem is not None:
-        lines += ["", f"The application is not healthy after starting again:\n{problem}"]
+    lines = ["The backup was created:"] + [str(p) for p in result.files]
+    if result.problem is not None:
+        lines += ["", f"The application is not healthy after starting again:\n{result.problem}"]
     ctx.ui.message("\n".join(lines), title="Backup")
     _retention(ctx, path, force=False)
 
 
-def _restore(ctx: Context, path: str, name: str) -> None:
-    data = _data(ctx, path)
-    layout = data.layout
-    sets = group_sets(list_all_backups(layout.backups, _database_name(data)))
+def _restore(ctx: Context, path: str) -> None:
+    sets = run_list(ctx, path).sets
     if not sets:
         ctx.ui.message("There is no backup of this installation.", title="Restore")
         return
@@ -109,17 +78,12 @@ def _restore(ctx: Context, path: str, name: str) -> None:
         ctx.ui.message("Nothing was selected.", title="Restore")
         return
 
-    dump = next((parts[s].path for s in picked if parts[s].kind == KIND_DATABASE), None)
-    volumes = tuple(
-        (parts[s].database, parts[s].path) for s in sorted(picked) if parts[s].kind != KIND_DATABASE
-    )
-    problem = ctx.installer().restore_data(Path(path), RestoreChoice(dump, volumes))
-    ctx.log.info(f"{name}: restored from the backup set {set_key(chosen)}")
-    if problem is None:
+    result = run_restore(ctx, path, chosen, picked)
+    if result.problem is None:
         ctx.ui.message("The data was restored and the application restarted.", title="Restore")
     else:
         ctx.ui.message(
-            f"The data was restored, but the application is not healthy:\n{problem}",
+            f"The data was restored, but the application is not healthy:\n{result.problem}",
             title="Restore",
         )
 
@@ -129,26 +93,13 @@ def _part_label(part: BackupFile) -> str:
     return f"{kind} {part.database} ({part.size / 2**20:.1f} MB)"
 
 
-def _cleanup(ctx: Context, path: str, name: str) -> None:
+def _cleanup(ctx: Context, path: str) -> None:
     _retention(ctx, path, force=True)
 
 
 def _retention(ctx: Context, path: str, *, force: bool) -> None:
-    data = _data(ctx, path)
-    layout, info = data.layout, data.info
-    if not list_all_backups(layout.backups, _database_name(data)):
+    result = run_cleanup(ctx, path, force_prompt=force)
+    if not result.had_backups:
         ctx.ui.message("There are no backups.", title="Backups")
-        return
-    flag = offer_retention(
-        UiChannel(ctx.ui),
-        ctx.log,
-        layout.backups,
-        auto_delete=info.auto_delete_old_backups,
-        now=ctx.clock(),
-        force_prompt=force,
-        database=_database_name(data),
-    )
-    if flag != info.auto_delete_old_backups:
-        save_install_info(layout.root, replace(info, auto_delete_old_backups=flag))
-    elif force:
+    elif force and not result.preference_changed:
         ctx.ui.message("Done.", title="Backups")

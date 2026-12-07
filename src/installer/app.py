@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__
+from .channel import Channel
 from .docker import Docker
 from .envconfig import EnvConfigurator
 from .errors import InstallerError, PrerequisiteError, UserAbort
@@ -68,6 +69,8 @@ class Context:
     port_in_use: Callable[[int], bool] | None = None
     disk_free: Callable[[Path], int] | None = None
     env_configurator: EnvConfigurator | None = None
+    # How operations ask questions; ``None`` means dialogs through ``ui`` (the menu).
+    channel: Channel | None = None
     db_ops: DatabaseOps | None = None
     # The ``installer.pyz`` being executed (``None`` outside a zipapp); the self-update target.
     pyz_path: Path | None = field(default_factory=running_pyz)
@@ -75,6 +78,9 @@ class Context:
     _github: tuple[str, GitHub] | None = field(default=None, repr=False)
 
     # --------------------------------------------------------------- collaborators
+
+    def active_channel(self) -> Channel:
+        return self.channel or UiChannel(self.ui)
 
     def github(self) -> GitHub:
         """The GitHub client for the stored token (rebuilt if the token changed)."""
@@ -98,7 +104,12 @@ class Context:
         if self.db_ops is not None:
             return self.db_ops
         return PostgresOps(
-            self.docker, self.ui, self.log, vault_provider=self.vault, clock=self.clock
+            self.docker,
+            self.ui,
+            self.log,
+            vault_provider=self.vault,
+            clock=self.clock,
+            channel=self.active_channel(),
         )
 
     def installer(self) -> Installer:
@@ -113,7 +124,7 @@ class Context:
         deps = Deps(
             github=self.github(),
             docker=self.docker,
-            channel=UiChannel(self.ui),
+            channel=self.active_channel(),
             log=self.log,
             state_dir=self.paths.state_dir,
             env=configurator,

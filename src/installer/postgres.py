@@ -587,6 +587,7 @@ class PostgresOps(DatabaseOps):
                 f"{backup.name}. To continue, type the database name: {info.name}",
                 title="Restore the database",
                 expected=info.name,
+                hint=f"Pass --confirm-database {info.name} to confirm.",
             )
         )
         if not confirmed:

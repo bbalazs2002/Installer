@@ -14,7 +14,16 @@ from collections.abc import Callable, Sequence
 
 from . import __version__
 from .app import Context, run_menu
-from .channel import NeedsHuman
+from .channel import Decision, HeadlessChannel, NeedsHuman, Policy
+from .commands.backups import (
+    find_set,
+    run_backup,
+    run_cleanup,
+    run_list,
+    run_old,
+    run_restore,
+    select_parts,
+)
 from .commands.plan import run_plan
 from .commands.status import run_status
 from .commands.updates import run_updates
@@ -69,6 +78,50 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("target", help="the target directory")
 
     sub.add_parser("updates", help="list the available updates")
+
+    backup = sub.add_parser(
+        "backup", help="back up the database and data volumes of an application"
+    )
+    backup.add_argument("app", help="the application name")
+    stop = backup.add_mutually_exclusive_group()
+    stop.add_argument(
+        "--stop-app", action="store_true", help="stop it while the volumes are copied"
+    )
+    stop.add_argument("--live", action="store_true", help="copy the volumes while it runs")
+    backup.add_argument("--json", action="store_true", help="machine-readable output")
+
+    backups = sub.add_parser("backups", help="list the backup sets of an application (read-only)")
+    backups.add_argument("app", help="the application name")
+    backups.add_argument("--json", action="store_true", help="machine-readable output")
+
+    restore = sub.add_parser("restore", help="restore a backup set (overwrites the current data)")
+    restore.add_argument("app", help="the application name")
+    restore.add_argument(
+        "set", help="'latest', a time stamp such as 20261119T120000Z, or <time>|<version>"
+    )
+    restore.add_argument("--db", action="store_true", help="restore the database dump")
+    restore.add_argument(
+        "--volume",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="restore this volume (repeatable)",
+    )
+    restore.add_argument(
+        "--confirm-database", metavar="NAME", help="the database name, typed as confirmation"
+    )
+    restore.add_argument(
+        "--confirm-app", metavar="NAME", help="the application name, typed as confirmation"
+    )
+    restore.add_argument("--json", action="store_true", help="machine-readable output")
+
+    cleanup = sub.add_parser(
+        "cleanup", help="list (or with --delete remove) backups older than a year"
+    )
+    cleanup.add_argument("app", help="the application name")
+    cleanup.add_argument(
+        "--delete", action="store_true", help="delete them (the newest of each series stays)"
+    )
     return parser
 
 
@@ -115,8 +168,10 @@ def main(
         interactive = args.command is None
         if interactive and ui is None:
             ui = _terminal_ui()
+        channel = None if interactive else HeadlessChannel(_policy(args))
         ctx = Context(
             paths=paths,
+            channel=channel,
             ui=ui or BatchUi(),
             log=log,
             docker=docker or SubprocessDocker(redactor=redactor),
@@ -134,6 +189,8 @@ def main(
             return _updates(ctx)
         if args.command == "plan":
             return _plan(ctx, args.repo, args.version, args.target)
+        if args.command in _DATA_COMMANDS:
+            return _DATA_COMMANDS[args.command](ctx, args)
     except UiBack:
         return EXIT_OK
     except NeedsHuman as exc:
@@ -201,6 +258,90 @@ def _status(ctx: Context, *, as_json: bool) -> int:
 def _updates(ctx: Context) -> int:
     print(run_updates(ctx).text(ctx.clock()))
     return EXIT_OK
+
+
+def _policy(args: argparse.Namespace) -> Policy:
+    """What a script may answer: only what its switches say, nothing else."""
+    typed: dict[Decision, str] = {}
+    if getattr(args, "confirm_database", None):
+        typed[Decision.RESTORE_DATABASE] = args.confirm_database
+    if getattr(args, "confirm_app", None):
+        typed[Decision.RESTORE_VOLUMES] = args.confirm_app
+    return Policy(typed=typed)
+
+
+def _app_path(ctx: Context, name: str) -> str:
+    for record in ctx.registry():
+        if record.name == name:
+            return record.path
+    raise InstallerError(f"There is no installed application called {name}.")
+
+
+def _dump(data: dict[str, object]) -> None:
+    print(json.dumps(data, indent=2, ensure_ascii=False))
+
+
+def _backup(ctx: Context, args: argparse.Namespace) -> int:
+    stop = True if args.stop_app else False if args.live else None
+    result = run_backup(ctx, _app_path(ctx, args.app), stop_app=stop)
+    if args.json:
+        _dump(result.to_json())
+    else:
+        for path in result.files:
+            print(path)
+    if result.problem is not None:
+        print(
+            f"The application is not healthy after starting again:\n{result.problem}",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+    return EXIT_OK
+
+
+def _backups(ctx: Context, args: argparse.Namespace) -> int:
+    result = run_list(ctx, _app_path(ctx, args.app))
+    if args.json:
+        _dump(result.to_json())
+    else:
+        print(result.text())
+    return EXIT_OK
+
+
+def _restore(ctx: Context, args: argparse.Namespace) -> int:
+    path = _app_path(ctx, args.app)
+    chosen = find_set(list(run_list(ctx, path).sets), args.set)
+    parts = select_parts(chosen, database=args.db, volumes=args.volume)
+    result = run_restore(ctx, path, chosen, parts)
+    if args.json:
+        _dump(result.to_json())
+    else:
+        print("Restored: " + ", ".join(result.restored))
+    if result.problem is not None:
+        print(
+            f"The data was restored, but the application is not healthy:\n{result.problem}",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+    return EXIT_OK
+
+
+def _cleanup(ctx: Context, args: argparse.Namespace) -> int:
+    path = _app_path(ctx, args.app)
+    if args.delete:
+        result = run_cleanup(ctx, path, delete_now=True)
+        print(f"Deleted {result.deleted} backup file(s).")
+        return EXIT_OK
+    for item in run_old(ctx, path):
+        print(item.path)
+    return EXIT_OK
+
+
+_DATA_COMMANDS: dict[str, Callable[[Context, argparse.Namespace], int]] = {
+    "backup": _backup,
+    "backups": _backups,
+    "restore": _restore,
+    "cleanup": _cleanup,
+}
 
 
 def _plan(ctx: Context, repo: str, version_text: str, target_text: str) -> int:

@@ -45,6 +45,8 @@ class Question:
     expected: str | None = None
     # The preselected answer of a yes/no dialog (a headless run never uses it).
     default: bool = False
+    # What a script has to pass to answer this question (shown when it is refused).
+    hint: str = ""
 
 
 @dataclass(frozen=True)
@@ -58,7 +60,8 @@ class NeedsHuman(InstallerError):
     """An operation needs a decision that a non-interactive run is not allowed to make."""
 
     def __init__(self, question: Question) -> None:
-        super().__init__(f"A human decision is needed: {question.prompt}")
+        hint = f"{chr(10)}{question.hint}" if question.hint else ""
+        super().__init__(f"A human decision is needed: {question.prompt}{hint}")
         self.question = question
 
 

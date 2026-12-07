@@ -156,6 +156,7 @@ class VolumeBackups:
                 f"To continue, type the application name: {app_name}",
                 title="Restore the volumes",
                 expected=app_name,
+                hint=f"Pass --confirm-app {app_name} to confirm.",
             )
         )
         if not confirmed:
