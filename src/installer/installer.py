@@ -459,7 +459,10 @@ class Installer:
                 raise UserAbort("The user cancelled the operation.")
             return
         question = Question(
-            Decision.CONFIRM_PLAN, confirmation.prompt, expected=confirmation.phrase
+            Decision.CONFIRM_PLAN,
+            confirmation.prompt,
+            expected=confirmation.phrase,
+            hint=f"Pass --confirm {confirmation.phrase} to confirm.",
         )
         if not self.d.channel.ask(question):
             raise UserAbort("The confirmation word does not match; operation cancelled.")

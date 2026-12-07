@@ -6,6 +6,7 @@ from collections import deque
 from pathlib import Path
 
 from .app import Context
+from .commands.rollback import previous_versions, run_rollback
 from .commands.status import run_status
 from .commands.updates import NO_APPLICATIONS, run_updates
 from .errors import InstallerError
@@ -66,8 +67,7 @@ def rollback_screen(ctx: Context) -> None:
     record = ctx.pick_install("Roll back to a previous version")
     if record is None:
         return
-    installer = ctx.installer()
-    versions = installer.previous_versions(Path(record.path))
+    versions = previous_versions(ctx, record.path)
     if not versions:
         ctx.ui.message(
             "There is no previous version to roll back to "
@@ -80,7 +80,7 @@ def rollback_screen(ctx: Context) -> None:
         [Item(v, v) for v in versions],
         default=versions[0],
     )
-    result = installer.rollback_to(Path(record.path), chosen)
+    result = run_rollback(ctx, record.path, chosen)
     ctx.ui.message(f"Version {result.version} is running.", title="Roll back")
 
 

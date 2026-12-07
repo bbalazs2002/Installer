@@ -11,6 +11,7 @@ import json
 import os
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from . import __version__
 from .app import Context, run_menu
@@ -24,11 +25,16 @@ from .commands.backups import (
     run_restore,
     select_parts,
 )
+from .commands.install import run_install
 from .commands.plan import run_plan
+from .commands.rollback import run_rollback
 from .commands.status import run_status
+from .commands.update import exit_code as update_exit_code
+from .commands.update import find_record, run_update, run_update_all
 from .commands.updates import run_updates
 from .docker import Docker
 from .docker_cli import SubprocessDocker
+from .envconfig import ProvidedEnvConfigurator, StrictEnvConfigurator
 from .errors import (
     EXIT_ERROR,
     EXIT_MISSING_PREREQUISITE,
@@ -46,6 +52,7 @@ from .health import HealthChecker, http_health
 from .identity import LEGACY_PYZ_NAME, program_name
 from .logging_ import Logger, Redactor
 from .paths import Paths, default_paths
+from .postgres_headless import DatabaseChoices, HeadlessPostgresOps
 from .selfupdate import migrate_legacy_name, running_pyz
 from .tokenstore import TokenStore
 from .ui.base import Ui, UiBack
@@ -114,6 +121,37 @@ def build_parser() -> argparse.ArgumentParser:
         "--confirm-app", metavar="NAME", help="the application name, typed as confirmation"
     )
     restore.add_argument("--json", action="store_true", help="machine-readable output")
+
+    install = sub.add_parser(
+        "install",
+        help="install a release into a new directory unattended; exits 4 if a person is needed",
+    )
+    install.add_argument("repo", help="owner/repo")
+    install.add_argument("version", help="the release version, or 'latest'")
+    install.add_argument("target", help="the new installation directory (must exist)")
+    install.add_argument(
+        "--env-file", metavar="FILE", help="values for the application's variables"
+    )
+    install.add_argument("--port", type=int, help="the port (default: the release's default)")
+    install.add_argument("--db-container", metavar="NAME", help="the Postgres container to use")
+    install.add_argument("--db-name", metavar="NAME", help="the database name")
+    install.add_argument("--db-user", metavar="NAME", help="the database user")
+
+    update = sub.add_parser(
+        "update",
+        help="update applications unattended; skips (exit 4) whatever needs a person",
+    )
+    update.add_argument("app", nargs="?", help="the application name (or use --all)")
+    update.add_argument("--all", action="store_true", help="every installed application")
+    update.add_argument(
+        "--to", metavar="VERSION", help="a specific newer version (default: newest)"
+    )
+    update.add_argument("--json", action="store_true", help="machine-readable output")
+
+    rollback = sub.add_parser("rollback", help="go back to an earlier release")
+    rollback.add_argument("app", help="the application name")
+    rollback.add_argument("version", help="the version to go back to")
+    rollback.add_argument("--confirm", metavar="WORD", help="the confirmation word (DOWNGRADE)")
 
     cleanup = sub.add_parser(
         "cleanup", help="list (or with --delete remove) backups older than a year"
@@ -263,6 +301,8 @@ def _updates(ctx: Context) -> int:
 def _policy(args: argparse.Namespace) -> Policy:
     """What a script may answer: only what its switches say, nothing else."""
     typed: dict[Decision, str] = {}
+    if getattr(args, "confirm", None):
+        typed[Decision.CONFIRM_PLAN] = args.confirm
     if getattr(args, "confirm_database", None):
         typed[Decision.RESTORE_DATABASE] = args.confirm_database
     if getattr(args, "confirm_app", None):
@@ -336,11 +376,61 @@ def _cleanup(ctx: Context, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _update(ctx: Context, args: argparse.Namespace) -> int:
+    if bool(args.all) == bool(args.app):
+        return _fail("Give an application name, or --all.")
+    if args.all and args.to:
+        return _fail("--to goes with one application, not with --all.")
+    ctx.env_configurator = StrictEnvConfigurator(ctx.log.redactor)
+    if args.all:
+        outcomes = run_update_all(ctx)
+    else:
+        version = Version.parse(args.to) if args.to else None
+        outcomes = [run_update(ctx, find_record(ctx, args.app), to=version)]
+    if args.json:
+        _dump({"updates": [o.to_json() for o in outcomes]})
+    else:
+        print("\n".join(o.text() for o in outcomes) or "There are no installed applications yet.")
+    return update_exit_code(outcomes)
+
+
+def _install(ctx: Context, args: argparse.Namespace) -> int:
+    from .envfile import read_env
+
+    version = None if args.version == "latest" else Version.parse(args.version)
+    provided = read_env(Path(args.env_file)) if args.env_file else {}
+    ctx.env_configurator = ProvidedEnvConfigurator(ctx.log.redactor, provided)
+    ctx.db_ops = HeadlessPostgresOps(
+        ctx.docker,
+        ctx.ui,
+        ctx.log,
+        clock=ctx.clock,
+        channel=ctx.active_channel(),
+        choices=DatabaseChoices(args.db_container, args.db_name, args.db_user),
+    )
+    result = run_install(ctx, args.repo, version, args.target, port=args.port)
+    print(f"Installed version {result.version} (port {result.port}).")
+    if result.proxy_snippet:
+        print("\nProxy configuration (not applied):\n" + result.proxy_snippet)
+    for item in result.post_install:
+        print(f"To do: {item}")
+    return EXIT_OK
+
+
+def _rollback(ctx: Context, args: argparse.Namespace) -> int:
+    result = run_rollback(ctx, _app_path(ctx, args.app), args.version)
+    print(f"{args.app}: version {result.version} is running.")
+    return EXIT_OK
+
+
 _DATA_COMMANDS: dict[str, Callable[[Context, argparse.Namespace], int]] = {
     "backup": _backup,
     "backups": _backups,
     "restore": _restore,
     "cleanup": _cleanup,
+    "install": _install,
+    "update": _update,
+    "rollback": _rollback,
 }
 
 

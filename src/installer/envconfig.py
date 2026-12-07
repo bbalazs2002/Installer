@@ -12,6 +12,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 
+from .channel import Decision, NeedsHuman, Question
 from .envfile import generate_secret, validate_pair
 from .errors import InstallerError
 from .logging_ import Redactor
@@ -112,3 +113,69 @@ class DefaultEnvConfigurator(EnvConfigurator):
                 f"{item.name} is required, but it has no default and cannot be generated."
             )
         return None
+
+
+class StrictEnvConfigurator(DefaultEnvConfigurator):
+    """For unattended updates: a new variable is added only if its value is a plain default.
+
+    Anything a person would have to decide (a required value without a default, a secret that
+    would have to be generated, and so be recorded in the vault) raises :class:`NeedsHuman`
+    before the update has changed anything.
+    """
+
+    @staticmethod
+    def _decide(item: EnvVar) -> str | None:
+        if item.default is not None:
+            return item.default
+        if not item.required:
+            return None
+        raise NeedsHuman(
+            Question(
+                Decision.ENV_VALUE,
+                f"The new release needs the variable {item.name}, which has no default.",
+                hint="Update from the menu, or add it to shared/.env.production first.",
+            )
+        )
+
+
+class ProvidedEnvConfigurator(DefaultEnvConfigurator):
+    """For an unattended new installation: values from a file, defaults for the rest.
+
+    Names in the file must be variables the release declares (a typo is an error, not a
+    silently ignored line). Everything else follows :class:`DefaultEnvConfigurator`: defaults,
+    generated secrets, and an error for a required value nobody supplied.
+    """
+
+    def __init__(self, redactor: Redactor, provided: Mapping[str, str]) -> None:
+        super().__init__(redactor)
+        self._provided = dict(provided)
+
+    def configure(
+        self,
+        manifest: Manifest,
+        existing: Mapping[str, str],
+        *,
+        is_new: bool,
+        previous_names: Collection[str] = (),
+    ) -> EnvChanges:
+        items = {i.name: i for i in manifest.env if i.fixed is None}
+        unknown = sorted(set(self._provided) - set(items))
+        if unknown:
+            raise EnvConfigError(
+                "The environment file sets variables the release does not declare: "
+                + ", ".join(unknown)
+            )
+        supplied = {k: v for k, v in self._provided.items() if k not in existing}
+        # What is supplied counts as already decided, so the defaults leave it alone.
+        base = super().configure(
+            manifest, {**existing, **supplied}, is_new=is_new, previous_names=previous_names
+        )
+        values = dict(base.set)
+        for name, value in supplied.items():
+            error = check_value(items[name], value)
+            if error is not None:
+                raise EnvConfigError(error)
+            if items[name].secret:
+                self._redactor.register(value)
+            values[name] = value
+        return EnvChanges(values, base.remove)

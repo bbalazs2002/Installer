@@ -33,6 +33,8 @@ class Decision(Enum):
     RESTORE_DATABASE = "restore-database"  # typed: the database name
     RESTORE_VOLUMES = "restore-volumes"  # typed: the application name
     RECOVERY = "recovery"  # what to do after a failed start (a choice)
+    DATABASE_CHOICE = "database-choice"  # which Postgres, or what to do with existing objects
+    ENV_VALUE = "env-value"  # the new release needs a variable only a person can decide
     RETENTION = "retention"  # delete backups older than a year (a choice)
 
 

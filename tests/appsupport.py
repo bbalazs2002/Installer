@@ -91,6 +91,8 @@ class AppTestCase(unittest.TestCase):
             spec.manifest["database"] = {"required": False}
         for key, value in kwargs.pop("manifest_edits", {}).items():
             spec.manifest[key] = value
+        if "compose" in kwargs:
+            spec.compose = kwargs.pop("compose")
         spec.prerelease = kwargs.pop("prerelease", False)
         release = self.github.add(spec, **kwargs)
         self.docker.archive_images = [f"investment:{version}"]
