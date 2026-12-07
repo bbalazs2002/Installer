@@ -148,7 +148,7 @@ there is no `--yes` switch):
 |---|---|
 | `installer --version` | print the version |
 | `installer status [--json]` | the state of the installed applications (prints no secrets) |
-| `installer plan <owner/repo> <version> <target>` | print the plan; changes nothing |
+| `installer plan <owner/repo> <version> <target>` | print the plan; changes nothing (for an installed application it may run a read-only throw-away container to measure the volumes) |
 | `installer updates` | list the available updates |
 
 Exit codes: `0` success, `1` failure, `2` cancelled by the user, `3` a prerequisite is missing.
@@ -170,7 +170,7 @@ Exit codes: `0` success, `1` failure, `2` cancelled by the user, `3` a prerequis
   releases/<version>/              the release (compose, deploy.json, .env.production -> ../../shared/...)
   current -> releases/<version>    atomic switch
   shared/.env.production           600  the application's runtime environment (with secrets)
-  shared/compose.env               600  compose variables (APP_VERSION, PORT, DB_NETWORK, DATA_DIR)
+  shared/compose.env               600  compose variables (APP_VERSION, PORT, DB_NETWORK; DATA_DIR, APP_UID, APP_GID when the application has volumes)
   shared/data/<directory>/         bind-mounted application data (never rotated or removed)
   backups/<db>-<version>-<time>.dump          600  database backups
   backups/<volume>-<version>-<time>.tar.gz    600  data volume backups (same time as the dump)
@@ -183,8 +183,10 @@ Exit codes: `0` success, `1` failure, `2` cancelled by the user, `3` a prerequis
   GitHub, with a read-only token, started by hand.
 - **Integrity:** every downloaded file is verified against `SHA256SUMS`. That protects against
   corruption; authenticity comes from the GitHub account. That is why the compose file changes
-  are **shown** on every update, dangerous settings (`privileged`, new `volumes`, ports not bound
-  to loopback, `docker.sock`, ...) need a separate confirmation, and `build:` is forbidden.
+  are **shown** on every update, risky changed lines (`privileged`, `volumes`, ports not bound
+  to loopback, ...) need a separate confirmation (a new installation gets one review of the whole
+  file), mounting `docker.sock` or host paths outside the data directory is refused outright, and
+  `build:` is forbidden.
 - **Secrets:** the token travels only in the `Authorization` header (the header is dropped on a
   redirect), passwords never appear in command-line arguments or environment variables, and the
   log and the screen replace every known secret with `***`. The vault uses scrypt + AES-256 +
@@ -219,7 +221,7 @@ python scripts/build_pyz.py                    # dist/installer.pyz
 
 - Tests run against a fake GitHub (a local `http.server`), a fake Docker and a fake UI.
 - The **real Docker tests** (throw-away `postgres:17-alpine` and `postgres:15-alpine` containers,
-  `docker compose config`) and the **real `whiptail` tests** (Linux, pty) are marked separately;
+  `docker compose config`, throw-away volumes archived and restored through a helper container) and the **real `whiptail` tests** (Linux, pty) are marked separately;
   they are skipped without Docker or with `INSTALLER_SKIP_DOCKER_TESTS=1`.
 - On Windows the Linux-specific parts (`flock`, `whiptail`, atomic link replacement) use fallbacks;
   the full verification runs on Linux (CI: Python 3.10 and 3.12).
