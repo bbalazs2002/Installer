@@ -144,9 +144,10 @@ Installer — main menu
 On every screen **Esc** or **Back** goes one step back. In the scrollable text boxes (log, plan,
 diff) press **Tab** to jump to the *OK* button, then Enter closes the box.
 
-Everything the menu does is also available as a command, for scripts (see
-[Scripting](#scripting)). The menu and the commands run the same operations; the difference is
-only who answers the questions. There is no `--yes` switch.
+The operations of the menu are also available as commands, for scripts (see
+[Scripting](#scripting)); only the settings (token, known repositories), the log viewer, the
+vault and the rotation of passwords stay in the menu. The menu and the commands run the same
+operations; the difference is only who answers the questions. There is no `--yes` switch.
 
 | Command | What it does |
 |---|---|
@@ -182,7 +183,7 @@ the result to stdout (`--json` where the table says so), and secrets never appea
   `volumes`, a port not bound to loopback, ...);
 - every variable the new release adds must have a default (a required one without a default
   needs a person);
-- the pre-checks (free space, a port, ...) must pass; if one fails the update is reported as
+- the pre-checks (free space, ...) must pass; if one fails the update is reported as
   failed (exit 1) and nothing is changed.
 
 An update that needs a person is skipped and reported, and the rest go on (`--all`). Before the new
@@ -199,7 +200,8 @@ else 0.
 
 **`install`** works for a new directory only. The values of the application's variables come
 from `--env-file` (lines like `NAME='value'`; a name the release does not declare is an error),
-the defaults and generated secrets fill the rest. The database is created with a generated
+the defaults and generated secrets fill the rest (a required value nobody supplied is an
+error). The database is created with a generated
 password that lives only in `.env.production`: unlike the menu, a command has no vault. It uses
 the only running Postgres container (or `--db-container`) and never reuses a database or role
 that exists. A release with data volumes or risky compose lines needs the menu for its first
@@ -300,7 +302,9 @@ python scripts/build_pyz.py                    # dist/installer.pyz
   (one function each, no UI), the menu (`flows_*.py`) and the command line (`cli.py`) only
   collect the answers and show the result. Operations ask questions through
   `installer/channel.py` (dialogs in the menu, a `Policy` built from switches in a script); a
-  test keeps the UI out of the operations.
+  test keeps the UI out of the operations. The long interactive dialogs (creating the database,
+  the `.env` wizard, rotating a password) are injected into them, and a script injects
+  non-interactive versions.
 - Tests run against a fake GitHub (a local `http.server`), a fake Docker and a fake UI.
 - The **real Docker tests** (throw-away `postgres:17-alpine` and `postgres:15-alpine` containers,
   `docker compose config`, throw-away volumes archived and restored through a helper container) and the **real `whiptail` tests** (Linux, pty) are marked separately;

@@ -198,9 +198,10 @@ again if the operation is cancelled. Every archive is read back completely befor
   continue without that backup.
 - If the new release does not start, the recovery menu can roll back to the previous release
   **and** restore the database and volumes from this set (it always asks first).
-- The Backups menu can make a set at any time and restore any part of any set. A restore asks
-  for the application name, saves the current state first (`…-pre-restore-…`), and replaces the
-  *contents* of the volume.
+- The Backups menu (or the commands `backup`, `restore`, `cleanup`) can make a set at any time
+  and restore any part of any set. A restore asks for the database name (database) or the
+  application name (volumes), saves the current state first (`…-pre-restore-…`), and replaces
+  the *contents* of the database or volume.
 - **Retention:** files older than a year can be deleted, **except that the newest file of each
   series (the database dumps; each volume) is always kept**, however old it is. The files of
   one set expire together.
