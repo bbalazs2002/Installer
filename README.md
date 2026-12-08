@@ -25,6 +25,9 @@ link behind (see [Upgrading from 0.1.x](#upgrading-from-01x)).
   archives expire with the dumps. Backups older than a year are deleted, but the newest backup of
   the database and of each volume is always kept.
 - **Self-update** (replacing `installer.pyz` with verification).
+- **Scripting:** every operation is also a command (`update --all`, `backup`, `restore`, ...)
+  that runs the same code as the menu and stops with exit code 4 instead of asking, see
+  [Scripting](#scripting).
 
 What it does not do: update the operating system, change Apache or systemd (it only prints the
 suggested configuration), use root privileges (when root is needed it prints the exact command),
@@ -141,8 +144,9 @@ Installer — main menu
 On every screen **Esc** or **Back** goes one step back. In the scrollable text boxes (log, plan,
 diff) press **Tab** to jump to the *OK* button, then Enter closes the box.
 
-Next to the menu there are read-only diagnostic commands (only the menu can change anything;
-there is no `--yes` switch):
+Everything the menu does is also available as a command, for scripts (see
+[Scripting](#scripting)). The menu and the commands run the same operations; the difference is
+only who answers the questions. There is no `--yes` switch.
 
 | Command | What it does |
 |---|---|
@@ -150,8 +154,81 @@ there is no `--yes` switch):
 | `installer status [--json]` | the state of the installed applications (prints no secrets) |
 | `installer plan <owner/repo> <version> <target>` | print the plan; changes nothing (for an installed application it may run a read-only throw-away container to measure the volumes) |
 | `installer updates` | list the available updates |
+| `installer update <app>` or `--all` `[--to VERSION] [--json]` | update unattended (strict mode) |
+| `installer install <owner/repo> <version\|latest> <target> [--env-file F] [--port N] [--db-container C] [--db-name N] [--db-user U]` | a new installation |
+| `installer rollback <app> <version> --confirm DOWNGRADE` | go back to an earlier release |
+| `installer backup <app> --stop-app\|--live [--json]` | back up the database and the data volumes |
+| `installer backups <app> [--json]` | list the backup sets |
+| `installer restore <app> <set\|latest> [--db] [--volume NAME]... --confirm-database DB --confirm-app NAME` | restore a backup set |
+| `installer cleanup <app> [--delete]` | list (or delete) backups older than a year; the newest of each series stays |
+| `installer env list <app> [--json]` | the variables of an application, secrets masked |
+| `installer env set <app> NAME --stdin [--restart]` | set one variable, the value read from stdin |
+| `installer self-update [--check] [--json]` | update `installer.pyz` itself |
 
-Exit codes: `0` success, `1` failure, `2` cancelled by the user, `3` a prerequisite is missing.
+Exit codes: `0` success, `1` failure, `2` cancelled by the user, `3` a prerequisite is missing,
+`4` a person has to decide (a command that runs unattended stopped before changing anything).
+
+## Scripting
+
+A command asks nothing. Where the menu would show a question, a command either finds the
+answer in its switches or **stops with exit code 4 before anything is changed** and says what
+to pass. Nothing is confirmed by default, and `--yes` does not exist. Messages go to stderr,
+the result to stdout (`--json` where the table says so), and secrets never appear in either.
+
+**`update` is strict.** It updates only if nothing in the update needs a decision:
+
+- the release must be newer (an older one is a rollback: `installer rollback`);
+- the compose file must not gain any line the menu would flag as risky (`privileged`,
+  `volumes`, a port not bound to loopback, ...);
+- every variable the new release adds must have a default (a required one without a default
+  needs a person);
+- the pre-checks (free space, a port, ...) must pass; if one fails the update is reported as
+  failed (exit 1) and nothing is changed.
+
+An update that needs a person is skipped and reported, and the rest go on (`--all`). Before the new
+release is switched in, the database and the volumes are backed up exactly as in the menu; if a
+backup fails the update stops (an application that was stopped for the copy is started
+again). If the new release does not start, nothing is rolled back: the
+failure is left for inspection and the exit code is 1. Restoring is a separate, confirmed
+command. The exit code of `update --all` is 1 if any update failed, else 4 if any was skipped,
+else 0.
+
+**Confirmations are typed on purpose.** `restore` needs `--confirm-database <db name>` and/or
+`--confirm-app <application name>` (the same words the menu asks you to type), `rollback` needs
+`--confirm DOWNGRADE`. A missing or wrong word is refused.
+
+**`install`** works for a new directory only. The values of the application's variables come
+from `--env-file` (lines like `NAME='value'`; a name the release does not declare is an error),
+the defaults and generated secrets fill the rest. The database is created with a generated
+password that lives only in `.env.production`: unlike the menu, a command has no vault. It uses
+the only running Postgres container (or `--db-container`) and never reuses a database or role
+that exists. A release with data volumes or risky compose lines needs the menu for its first
+installation.
+
+**`env set`** reads the value from stdin so that it never shows up in the process list. It
+validates it with the release's own rules but does not record a secret in the vault, and the
+database password cannot be rotated from a command; use the menu for those.
+
+A nightly update, as the user that runs the installer (needs the GitHub token of that user):
+
+```cron
+17 3 * * *  /var/Installer/installer.pyz self-update >> /var/Installer/logs/cron.log 2>&1
+37 3 * * *  /var/Installer/installer.pyz update --all --json >> /var/Installer/logs/cron.log 2>&1
+```
+
+and a script that reacts to the exit code:
+
+```bash
+installer update --all; code=$?
+case $code in
+  0) ;;                                   # all up to date or updated
+  4) echo "an update needs a person: run 'installer' and use the menu" ;;
+  *) echo "an update failed (exit $code): see the installer log" ;;
+esac
+```
+
+Only one run at a time changes anything (a lock in the installer directory); a command that
+finds it taken fails at once instead of waiting.
 
 ## What lives where on the server
 
@@ -219,6 +296,11 @@ ruff check . && ruff format --check . && mypy  # static checks
 python scripts/build_pyz.py                    # dist/installer.pyz
 ```
 
+- The code is split like a small model-view: the operations live in `installer/commands/`
+  (one function each, no UI), the menu (`flows_*.py`) and the command line (`cli.py`) only
+  collect the answers and show the result. Operations ask questions through
+  `installer/channel.py` (dialogs in the menu, a `Policy` built from switches in a script); a
+  test keeps the UI out of the operations.
 - Tests run against a fake GitHub (a local `http.server`), a fake Docker and a fake UI.
 - The **real Docker tests** (throw-away `postgres:17-alpine` and `postgres:15-alpine` containers,
   `docker compose config`, throw-away volumes archived and restored through a helper container) and the **real `whiptail` tests** (Linux, pty) are marked separately;

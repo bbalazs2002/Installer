@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0
+
+- **Every operation is available as a command**, for scripts such as an automatic updater:
+  `update` (one application or `--all`), `install`, `rollback`, `backup`, `backups`, `restore`,
+  `cleanup`, `env list|set`, `self-update`, next to the existing `status`, `plan` and
+  `updates`. See "Scripting" in the README.
+- The menu and the commands run the **same functions** (`installer/commands/`). The operations
+  no longer use the terminal interface: they notify and ask through `installer/channel.py`,
+  which the menu answers with dialogs and a script with a policy built from its switches.
+- **Strict unattended mode.** A command never asks; whatever it cannot decide it refuses with the
+  new **exit code 4** *before changing anything*: risky compose lines, a new variable without a
+  default, an older release, an existing database, a restore without the typed confirmation
+  (`--confirm-database`, `--confirm-app`, `--confirm DOWNGRADE`). There is no `--yes`.
+- `install` from a script: values from `--env-file`, a generated database password (only in
+  `.env.production`), no reuse of existing databases or roles.
+- The menu's sequence of questions is unchanged.
+
 ## 0.2.0
 
 - **Everything is called `installer` now**: the file (`installer.pyz`), the command, the
