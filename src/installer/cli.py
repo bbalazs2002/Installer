@@ -25,9 +25,11 @@ from .commands.backups import (
     run_restore,
     select_parts,
 )
+from .commands.env import run_env_list, run_env_set, run_restart
 from .commands.install import run_install
 from .commands.plan import run_plan
 from .commands.rollback import run_rollback
+from .commands.selfupdate import apply_self_update, check_self_update
 from .commands.status import run_status
 from .commands.update import exit_code as update_exit_code
 from .commands.update import find_record, run_update, run_update_all
@@ -152,6 +154,25 @@ def build_parser() -> argparse.ArgumentParser:
     rollback.add_argument("app", help="the application name")
     rollback.add_argument("version", help="the version to go back to")
     rollback.add_argument("--confirm", metavar="WORD", help="the confirmation word (DOWNGRADE)")
+
+    selfupdate = sub.add_parser("self-update", help="update installer.pyz itself")
+    selfupdate.add_argument("--check", action="store_true", help="only report, change nothing")
+    selfupdate.add_argument("--json", action="store_true", help="machine-readable output")
+
+    env = sub.add_parser("env", help="the settings of an application")
+    env_sub = env.add_subparsers(dest="env_command", metavar="action", required=True)
+    env_list = env_sub.add_parser("list", help="list the variables (secrets are masked)")
+    env_list.add_argument("app", help="the application name")
+    env_list.add_argument("--json", action="store_true", help="machine-readable output")
+    env_set = env_sub.add_parser("set", help="set one variable; the value is read from stdin")
+    env_set.add_argument("app", help="the application name")
+    env_set.add_argument("name", help="the variable")
+    env_set.add_argument(
+        "--stdin", action="store_true", required=True, help="read the value from stdin"
+    )
+    env_set.add_argument(
+        "--restart", action="store_true", help="restart the application afterwards"
+    )
 
     cleanup = sub.add_parser(
         "cleanup", help="list (or with --delete remove) backups older than a year"
@@ -417,6 +438,60 @@ def _install(ctx: Context, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _self_update(ctx: Context, args: argparse.Namespace) -> int:
+    check = check_self_update(ctx)
+    if args.json:
+        _dump(check.to_json())
+    else:
+        print(check.text())
+    if args.check or check.latest is None:
+        return EXIT_OK
+    result = apply_self_update(ctx, check.latest)
+    if not args.json:
+        print(
+            f"Updated {result.old_version} -> {result.new_version}; the old file: {result.previous_file}"
+        )
+    return EXIT_OK
+
+
+def _env(ctx: Context, args: argparse.Namespace) -> int:
+    record = find_record(ctx, args.app)
+    if args.env_command == "list":
+        rows = run_env_list(ctx, record)
+        if args.json:
+            _dump(
+                {
+                    "variables": [
+                        {
+                            "name": r.name,
+                            "value": r.display,
+                            "secret": r.secret,
+                            "group": r.group,
+                            "editable": r.editable,
+                        }
+                        for r in rows
+                    ]
+                }
+            )
+        else:
+            print(
+                "\n".join(f"{r.name} = {r.display}" for r in rows) or "There are no variables set."
+            )
+        return EXIT_OK
+    value = sys.stdin.read().rstrip("\r\n")
+    run_env_set(ctx, record, args.name, value)
+    print(f"{args.name} changed.")
+    if args.restart:
+        problem = run_restart(ctx, record)
+        if problem is not None:
+            print(f"The application is not healthy after the restart:\n{problem}", file=sys.stderr)
+            return EXIT_ERROR
+        print("The application restarted and is healthy.")
+    else:
+        print("The application uses the new value after a restart.")
+    return EXIT_OK
+
+
 def _rollback(ctx: Context, args: argparse.Namespace) -> int:
     result = run_rollback(ctx, _app_path(ctx, args.app), args.version)
     print(f"{args.app}: version {result.version} is running.")
@@ -429,6 +504,8 @@ _DATA_COMMANDS: dict[str, Callable[[Context, argparse.Namespace], int]] = {
     "restore": _restore,
     "cleanup": _cleanup,
     "install": _install,
+    "self-update": _self_update,
+    "env": _env,
     "update": _update,
     "rollback": _rollback,
 }

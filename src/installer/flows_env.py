@@ -6,9 +6,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .app import Context
+from .commands.env import run_env_set, run_restart
 from .envconfig import EnvConfigError, check_value
 from .envfile import read_env
-from .envmanage import describe_env, edit_value, rotate_secret
+from .envmanage import describe_env, rotate_secret
 from .errors import InstallerError
 from .manifest import Manifest
 from .state import InstallRecord
@@ -88,7 +89,7 @@ def env_screen(ctx: Context) -> None:
                 title=name,
                 default=current,
             )
-            edit_value(layout.env_file, manifest, name, new, ctx.log.redactor)
+            run_env_set(ctx, record, name, new)
         ctx.log.info(f"{record.name}: {name} changed.")
         _offer_restart(ctx, record, note=_BACK_NOTE)
 
@@ -132,7 +133,7 @@ def rotate_screen(ctx: Context) -> None:
 def _offer_restart(ctx: Context, record: InstallRecord, *, note: str) -> None:
     if not ctx.ui.confirm(f"{note}\n\nRestart the application now?", title="Restart", default=True):
         return
-    problem = ctx.installer().restart(Path(record.path))
+    problem = run_restart(ctx, record)
     if problem is None:
         ctx.ui.message("The application restarted and is healthy.", title="Restart")
     else:

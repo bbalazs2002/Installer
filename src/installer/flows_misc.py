@@ -233,7 +233,8 @@ def _manage_repos(ctx: Context) -> None:
 def selfupdate_screen(ctx: Context) -> None:
     from . import __version__
     from .app import ExitRequested
-    from .selfupdate import SELF_REPO, apply_update, find_update
+    from .commands.selfupdate import apply_self_update, check_self_update
+    from .selfupdate import SELF_REPO
 
     ui = ctx.ui
     if ctx.pyz_path is None:
@@ -243,8 +244,7 @@ def selfupdate_screen(ctx: Context) -> None:
             title="Update the installer",
         )
         return
-    github = ctx.github()
-    release = find_update(github, __version__)
+    release = check_self_update(ctx).latest
     if release is None:
         ui.message(
             f"The installer is up to date ({PROGRAM} {__version__}).", title="Update the installer"
@@ -261,7 +261,7 @@ def selfupdate_screen(ctx: Context) -> None:
         return
     with ui.progress("Update the installer", f"Downloading {release.tag}...") as bar:
         bar.update(10)
-        result = apply_update(github, release, ctx.pyz_path, ctx.log)
+        result = apply_self_update(ctx, release)
         bar.update(100)
     ui.message(
         f"The installer was updated: {result.old_version} → {result.new_version}.\n"
