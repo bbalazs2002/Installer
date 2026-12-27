@@ -71,6 +71,28 @@ optional service can be stopped by the operator (`installer service`, menu *Serv
   releases too.
 - **The database network.** Only the service that needs the database joins the external `db`
   network; the others stay on the project's own network.
+- **Internal networks.** The project may declare its own networks, including an internal one
+  (`internal: true`, no route to the outside) for services that must only talk to each other,
+  for example the main service and a worker that has no business on the internet. The installer
+  does not touch networks other than the external `db` one and does not check them; the review
+  only shows the lines that change. Example:
+
+  ```yaml
+  services:
+    app:
+      image: investment:${APP_VERSION}
+      networks: [db, backend]
+    compiler:
+      image: investment-compiler:${APP_VERSION}
+      networks: [backend]          # no database, no outside access
+  networks:
+    db:
+      external: true
+      name: "${DB_NETWORK}"
+    backend:
+      internal: true
+  ```
+
 - **Health.** A service with a compose `healthcheck` is waited for after the main service is
   healthy (`services.<name>.health`, see below). A required service that does not become healthy
   fails the start (and the usual recovery choices apply); an `optional` one only produces a
