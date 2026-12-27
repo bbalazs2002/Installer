@@ -103,14 +103,14 @@ def _one(record: InstallRecord, docker: Docker, health: HealthChecker) -> Instal
     except OSError:
         pass
     volumes = _volume_rows(docker, manifest, layout, info.version)
-    services = _service_rows(docker, manifest, layout, info.version)
+    services = _service_rows(docker, manifest, layout, info.version, info.stopped_services)
     return InstallStatus(**base, version=info.version, port=port, health=status,
                          containers=containers, note=note, volumes=volumes,
                          services=services)  # fmt: skip
 
 
 def _service_rows(
-    docker: Docker, manifest: Manifest, layout: Layout, version: str
+    docker: Docker, manifest: Manifest, layout: Layout, version: str, stopped: Sequence[str] = ()
 ) -> tuple[dict[str, object], ...]:
     """The services of a multi-service release; nothing for a release with only one."""
     compose_file = layout.release_dir(version) / manifest.compose_file
@@ -133,7 +133,9 @@ def _service_rows(
             "name": p.name,
             "main": p.main,
             "optional": p.optional,
-            "state": describe(p, states.get(p.name)),
+            "state": "stopped by the operator"
+            if p.name in stopped
+            else describe(p, states.get(p.name)),
         }
         for p in plan_services(manifest, model)
     )

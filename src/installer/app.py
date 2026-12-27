@@ -207,6 +207,7 @@ _MAIN_ITEMS = [
     ("rollback", "Roll back to a previous version"),
     ("backups", "Backups (database and volumes: back up, restore, delete old)"),
     ("status", "Status"),
+    ("services", "Services (stop / start optional ones)"),
     ("logs", "Logs"),
     ("settings", "Settings (GitHub token, known repositories)"),
     ("selfupdate", "Update the installer"),
@@ -227,6 +228,7 @@ def run_menu(ctx: Context, *, updates_hint: Callable[[], int] | None = None) -> 
         status_screen,
         updates_screen,
     )
+    from .flows_services import services_screen
 
     actions: dict[str, Callable[[Context], None]] = {
         "install": lambda c: install_flow(c),
@@ -235,6 +237,7 @@ def run_menu(ctx: Context, *, updates_hint: Callable[[], int] | None = None) -> 
         "rollback": rollback_screen,
         "backups": backup_menu,
         "status": status_screen,
+        "services": services_screen,
         "logs": logs_screen,
         "settings": settings_menu,
         "selfupdate": selfupdate_screen,

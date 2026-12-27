@@ -30,6 +30,8 @@ from .commands.install import run_install
 from .commands.plan import run_plan
 from .commands.rollback import run_rollback
 from .commands.selfupdate import apply_self_update, check_self_update
+from .commands.services import ACTIONS as SERVICE_ACTIONS
+from .commands.services import run_service, run_service_rows
 from .commands.status import run_status
 from .commands.update import exit_code as update_exit_code
 from .commands.update import find_record, run_update, run_update_all
@@ -173,6 +175,14 @@ def build_parser() -> argparse.ArgumentParser:
     env_set.add_argument(
         "--restart", action="store_true", help="restart the application afterwards"
     )
+
+    service = sub.add_parser(
+        "service", help="stop, start or restart one optional service of an application"
+    )
+    service.add_argument("app", help="the application name")
+    service.add_argument("service", help="the compose service")
+    service.add_argument("action", choices=SERVICE_ACTIONS)
+    service.add_argument("--json", action="store_true", help="machine-readable output (status)")
 
     cleanup = sub.add_parser(
         "cleanup", help="list (or with --delete remove) backups older than a year"
@@ -492,6 +502,24 @@ def _env(ctx: Context, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _service(ctx: Context, args: argparse.Namespace) -> int:
+    record = find_record(ctx, args.app)
+    if args.action == "status":
+        rows = [r for r in run_service_rows(ctx, record) if r["name"] == args.service]
+        if not rows:
+            return _fail(f"{args.app} has no service called {args.service}.")
+        if args.json:
+            _dump(rows[0])
+        else:
+            print(f"{args.service}: {rows[0]['state']}")
+        return EXIT_OK
+    problem = run_service(ctx, record, args.service, args.action)
+    if problem is not None:
+        return _fail(f"{args.service}: {problem}")
+    print(f"{args.service}: {args.action} done.")
+    return EXIT_OK
+
+
 def _rollback(ctx: Context, args: argparse.Namespace) -> int:
     result = run_rollback(ctx, _app_path(ctx, args.app), args.version)
     print(f"{args.app}: version {result.version} is running.")
@@ -506,6 +534,7 @@ _DATA_COMMANDS: dict[str, Callable[[Context, argparse.Namespace], int]] = {
     "install": _install,
     "self-update": _self_update,
     "env": _env,
+    "service": _service,
     "update": _update,
     "rollback": _rollback,
 }

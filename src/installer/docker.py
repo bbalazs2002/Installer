@@ -98,11 +98,22 @@ class Docker(ABC):
         env_file: Path,
         *,
         force_recreate: bool = False,
+        services: Sequence[str] | None = None,
     ) -> None:
-        """``docker compose -p ... -f ... --env-file ... up -d``."""
+        """``docker compose -p ... -f ... --env-file ... up -d``.
+
+        With ``services`` only those are started, without their dependencies.
+        """
 
     @abstractmethod
-    def compose_stop(self, project: str, compose_file: Path, env_file: Path) -> None: ...
+    def compose_stop(
+        self,
+        project: str,
+        compose_file: Path,
+        env_file: Path,
+        services: Sequence[str] | None = None,
+    ) -> None:
+        """Stop the whole project, or only the named ``services``."""
 
     @abstractmethod
     def compose_ps(self, project: str, compose_file: Path, env_file: Path) -> str: ...
@@ -112,6 +123,10 @@ class Docker(ABC):
         self, project: str, compose_file: Path, env_file: Path
     ) -> list[ServiceState]:
         """The state of every service container of the project (stopped ones included)."""
+
+    @abstractmethod
+    def service_usage(self, project: str) -> dict[str, str]:
+        """``service -> "cpu%, memory"`` of the running service containers of the project."""
 
     @abstractmethod
     def compose_logs(

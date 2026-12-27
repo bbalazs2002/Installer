@@ -163,17 +163,31 @@ class SubprocessDocker(Docker):
         self._check(self._run(["image", "rm", reference]), "Removing the image")
 
     def compose_up(
-        self, project: str, compose_file: Path, env_file: Path, *, force_recreate: bool = False
+        self,
+        project: str,
+        compose_file: Path,
+        env_file: Path,
+        *,
+        force_recreate: bool = False,
+        services: Sequence[str] | None = None,
     ) -> None:
         # Never pull: every image a release runs comes out of its own assets.
         args = [*self._compose_args(project, compose_file, env_file), "up", "-d", "--pull", "never"]
         if force_recreate:
             args.append("--force-recreate")
+        if services:
+            args += ["--no-deps", *services]
         # The project directory (relative env_file, etc.) is the compose file's directory.
         self._check(self._run(args, timeout=600, cwd=compose_file.parent), "Starting")
 
-    def compose_stop(self, project: str, compose_file: Path, env_file: Path) -> None:
-        args = [*self._compose_args(project, compose_file, env_file), "stop"]
+    def compose_stop(
+        self,
+        project: str,
+        compose_file: Path,
+        env_file: Path,
+        services: Sequence[str] | None = None,
+    ) -> None:
+        args = [*self._compose_args(project, compose_file, env_file), "stop", *(services or ())]
         self._check(self._run(args, timeout=300, cwd=compose_file.parent), "Stopping")
 
     def compose_ps(self, project: str, compose_file: Path, env_file: Path) -> str:
@@ -188,6 +202,34 @@ class SubprocessDocker(Docker):
         args += ["--format", "json"]
         result = self._check(self._run(args, cwd=compose_file.parent), "Querying the services")
         return parse_ps_json(result.stdout.decode("utf-8", errors="replace"))
+
+    def service_usage(self, project: str) -> dict[str, str]:
+        label = '{{.Label "com.docker.compose.service"}}'
+        listing = self._run(
+            [
+                "ps",
+                "--filter",
+                f"label=com.docker.compose.project={project}",
+                "--format",
+                "{{.Names}}\t" + label,
+            ]
+        )
+        names: dict[str, str] = {}
+        for line in listing.stdout.decode("utf-8", errors="replace").splitlines():
+            container, _, service = line.partition("\t")
+            if container and service:
+                names[container] = service
+        if listing.returncode != 0 or not names:
+            return {}
+        fmt = "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}"
+        result = self._run(["stats", "--no-stream", "--format", fmt, *names])
+        usage: dict[str, str] = {}
+        for line in result.stdout.decode("utf-8", errors="replace").splitlines():
+            container, _, rest = line.partition("\t")
+            cpu, _, memory = rest.partition("\t")
+            if container in names:
+                usage[names[container]] = f"{cpu}, {memory}"
+        return usage
 
     def compose_logs(
         self, project: str, compose_file: Path, env_file: Path, *, tail: int = 50

@@ -47,6 +47,9 @@ class FakeDocker(Docker):
         self.containers: dict[str, ContainerInfo] = {}
         # What ``load_image`` makes available (the "contents" of the archive).
         self.archive_images: list[str] = []
+        self.up_services: list[tuple[str, ...] | None] = []
+        self.stop_services: list[tuple[str, ...] | None] = []
+        self.usage: dict[str, str] = {}
         self.service_states: list[ServiceState] = []
         self.services_handler: Callable[[], list[ServiceState]] | None = None
         self.fail: set[str] = set()  # method names that raise DockerError
@@ -108,9 +111,16 @@ class FakeDocker(Docker):
         self.images.discard(reference)
 
     def compose_up(
-        self, project: str, compose_file: Path, env_file: Path, *, force_recreate: bool = False
+        self,
+        project: str,
+        compose_file: Path,
+        env_file: Path,
+        *,
+        force_recreate: bool = False,
+        services: Sequence[str] | None = None,
     ) -> None:
         self._record("compose_up", project, compose_file, env_file, force_recreate)
+        self.up_services.append(tuple(services) if services else None)
         version = ""
         for line in env_file.read_text(encoding="utf-8").splitlines():
             if line.startswith("APP_VERSION="):
@@ -119,8 +129,15 @@ class FakeDocker(Docker):
         if self.on_up is not None:
             self.on_up(project, compose_file, env_file)
 
-    def compose_stop(self, project: str, compose_file: Path, env_file: Path) -> None:
+    def compose_stop(
+        self,
+        project: str,
+        compose_file: Path,
+        env_file: Path,
+        services: Sequence[str] | None = None,
+    ) -> None:
         self._record("compose_stop", project)
+        self.stop_services.append(tuple(services) if services else None)
 
     def compose_ps(self, project: str, compose_file: Path, env_file: Path) -> str:
         self._record("compose_ps", project)
@@ -133,6 +150,10 @@ class FakeDocker(Docker):
         if self.services_handler is not None:
             return self.services_handler()
         return list(self.service_states)
+
+    def service_usage(self, project: str) -> dict[str, str]:
+        self._record("service_usage", project)
+        return dict(self.usage)
 
     def compose_logs(
         self, project: str, compose_file: Path, env_file: Path, *, tail: int = 50

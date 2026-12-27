@@ -215,6 +215,8 @@ class InstallInfo:
     database: DatabaseInfo | None = None
     port: int | None = None
     auto_delete_old_backups: bool = False
+    # Optional services the operator stopped; updates and restarts leave them stopped.
+    stopped_services: tuple[str, ...] = ()
     extra: dict[str, Any] = field(default_factory=dict, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
@@ -230,6 +232,8 @@ class InstallInfo:
         }
         if self.port is not None:
             data["port"] = self.port
+        if self.stopped_services:
+            data["services"] = {name: {"desired": "off"} for name in self.stopped_services}
         if self.database is not None:
             db = self.database
             data["database"] = {
@@ -283,6 +287,14 @@ def parse_install_info(raw: Any, path: Path) -> InstallInfo:
     if not isinstance(auto_delete, bool):
         raise StateError(f"The autoDeleteOldBackups field of {path} is invalid.")
 
+    stopped: list[str] = []
+    raw_services = data.get("services", {})
+    if not isinstance(raw_services, dict):
+        raise StateError(f"The services field of {path} is invalid.")
+    for service, entry in raw_services.items():
+        if isinstance(entry, dict) and entry.get("desired") == "off":
+            stopped.append(str(service))
+
     return InstallInfo(
         name=name,
         repo=repo,
@@ -293,6 +305,7 @@ def parse_install_info(raw: Any, path: Path) -> InstallInfo:
         database=database,
         port=port,
         auto_delete_old_backups=auto_delete,
+        stopped_services=tuple(stopped),
     )
 
 

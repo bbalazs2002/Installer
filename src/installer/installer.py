@@ -20,8 +20,8 @@ import shutil
 import socket
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -321,6 +321,9 @@ class _Run:
     volume_backups: list[tuple[ResolvedVolume, Path]] = field(default_factory=list)
     # Set while the installed application is stopped for a consistent volume backup.
     stopped: tuple[str, Path] | None = None  # (project, compose file) to start again
+    stopped_up: list[str] | None = None  # which services to start again (None: all)
+    # Optional services the operator stopped; they stay stopped through the update.
+    stopped_services: tuple[str, ...] = ()
 
     @property
     def image_refs(self) -> tuple[str, ...]:
@@ -801,6 +804,9 @@ class Installer:
             self.d.log.warning(f"Stopping the application for the backup failed: {exc}")
             return
         run.stopped = (data.manifest.project_name, data.compose_file)
+        run.stopped_up = self._up_services(
+            data.manifest, data.compose_file, data.layout, data.info.stopped_services
+        )
         self.d.log.info("The application was stopped for the volume backup.")
 
     def _start_stopped_again(self, run: _Run) -> None:
@@ -810,7 +816,9 @@ class Installer:
         project, compose_file = run.stopped
         run.stopped = None
         try:
-            self.d.docker.compose_up(project, compose_file, run.layout.compose_env)
+            self.d.docker.compose_up(
+                project, compose_file, run.layout.compose_env, services=run.stopped_up
+            )
         except DockerError as exc:
             self.d.log.error(f"Starting the application again failed: {exc}")
             return
@@ -886,14 +894,47 @@ class Installer:
         run.stopped = None  # starting the new release replaces the stopped containers
         manifest = run.manifest
         compose_file = release_dir / manifest.compose_file
+        if run.prior is not None:
+            run.stopped_services = tuple(
+                s
+                for s in run.prior.stopped_services
+                if (spec := manifest.service_by_name(s)) is not None and spec.optional
+            )
+        services = self._up_services(manifest, compose_file, run.layout, run.stopped_services)
         try:
-            self.d.docker.compose_up(manifest.project_name, compose_file, run.layout.compose_env)
+            self.d.docker.compose_up(
+                manifest.project_name, compose_file, run.layout.compose_env, services=services
+            )
         except DockerError as exc:
             return str(exc)
-        return self._wait_healthy(manifest, run.version, run.port, compose_file, run.layout)
+        return self._wait_healthy(
+            manifest, run.version, run.port, compose_file, run.layout, run.stopped_services
+        )
+
+    def _up_services(
+        self, manifest: Manifest, compose_file: Path, layout: Layout, stopped: Sequence[str]
+    ) -> list[str] | None:
+        """The services to start: all but the ones the operator stopped (``None``: all)."""
+        if not stopped:
+            return None
+        try:
+            model = parse_compose_config(
+                self.d.docker.compose_config(
+                    manifest.project_name, compose_file, layout.compose_env
+                )
+            )
+        except (DockerError, ValueError):
+            return None
+        return [name for name in model.images if name not in stopped]
 
     def _wait_healthy(
-        self, manifest: Manifest, version: Version, port: int, compose_file: Path, layout: Layout
+        self,
+        manifest: Manifest,
+        version: Version,
+        port: int,
+        compose_file: Path,
+        layout: Layout,
+        stopped: Sequence[str] = (),
     ) -> str | None:
         d = self.d
         url = f"http://127.0.0.1:{port}{manifest.health_path}"
@@ -907,7 +948,7 @@ class Installer:
                     response = d.health(url)
                     if is_healthy(response, manifest.health_version_field, version):
                         d.log.info(f"The application is healthy ({url}).")
-                        return self._wait_services(manifest, compose_file, layout)
+                        return self._wait_services(manifest, compose_file, layout, skip=stopped)
                     last = f"HTTP {response.status}, does not report the expected version"
                 except OSError:
                     last = "not responding"
@@ -922,7 +963,15 @@ class Installer:
                 bar.update(min(percent, 99), text)
                 d.sleep(1.0)
 
-    def _wait_services(self, manifest: Manifest, compose_file: Path, layout: Layout) -> str | None:
+    def _wait_services(
+        self,
+        manifest: Manifest,
+        compose_file: Path,
+        layout: Layout,
+        *,
+        skip: Sequence[str] = (),
+        only: str | None = None,
+    ) -> str | None:
         """Wait for the other services that have a health check; ``None`` when all is well.
 
         A service marked ``optional`` that does not become healthy only produces a warning.
@@ -934,7 +983,11 @@ class Installer:
             )
         except (DockerError, ValueError):
             return None  # the compose file was already checked; do not fail the start for this
-        waited = [p for p in plan_services(manifest, model) if p.health == "docker"]
+        waited = [
+            p
+            for p in plan_services(manifest, model)
+            if p.health == "docker" and p.name not in skip and only in (None, p.name)
+        ]
         if not waited:
             return None
         started = d.monotonic()
@@ -1126,6 +1179,7 @@ class Installer:
             database=run.db_info,
             port=run.port,
             auto_delete_old_backups=run.auto_delete_backups,
+            stopped_services=run.stopped_services,
         )
         save_install_info(layout.root, info)
 
@@ -1200,17 +1254,66 @@ class Installer:
                 f"The installed release's descriptor is unreadable: {exc}"
             ) from exc
         compose_file = release_dir / manifest.compose_file
+        services = self._up_services(manifest, compose_file, layout, info.stopped_services)
         try:
             self.d.docker.compose_up(
                 manifest.project_name,
                 compose_file,
                 layout.compose_env,
                 force_recreate=force_recreate,
+                services=services,
             )
         except DockerError as exc:
             return str(exc)
         port = info.port or manifest.port_default
-        return self._wait_healthy(manifest, Version.parse(info.version), port, compose_file, layout)
+        return self._wait_healthy(
+            manifest, Version.parse(info.version), port, compose_file, layout, info.stopped_services
+        )
+
+    def control_service(self, target: Path, service: str, action: str) -> str | None:
+        """Stop, start or restart one optional service. Returns a problem text, or ``None``.
+
+        The choice is recorded: an update or a restart keeps a stopped service stopped.
+        """
+        with FileLock(self._lock_path()):
+            info = load_install_info(target)
+            if info is None:
+                raise InstallerError("There is no installation in the target directory.")
+            layout = Layout(target)
+            release_dir = layout.release_dir(info.version)
+            try:
+                manifest = load_manifest((release_dir / MANIFEST_ASSET).read_bytes())
+            except (OSError, ManifestError) as exc:
+                raise InstallerError(
+                    f"The installed release's descriptor is unreadable: {exc}"
+                ) from exc
+            compose_file = release_dir / manifest.compose_file
+            spec = manifest.service_by_name(service)
+            if service == manifest.main_service:
+                raise InstallerError(
+                    f"{service} is the main service; it cannot be stopped on its own."
+                )
+            if spec is None or not spec.optional:
+                raise InstallerError(
+                    f"{service} is not an optional service. Only services marked "
+                    "optional in the release can be stopped or started."
+                )
+            docker, project = self.d.docker, manifest.project_name
+            stopped = [s for s in info.stopped_services if s != service]
+            try:
+                if action in ("stop", "restart"):
+                    docker.compose_stop(project, compose_file, layout.compose_env, [service])
+                if action in ("start", "restart"):
+                    docker.compose_up(project, compose_file, layout.compose_env, services=[service])
+            except DockerError as exc:
+                return str(exc)
+            if action == "stop":
+                stopped.append(service)
+            if tuple(stopped) != info.stopped_services:
+                save_install_info(target, replace(info, stopped_services=tuple(stopped)))
+            if action == "stop":
+                return None
+            return self._wait_services(manifest, compose_file, layout, only=service)
 
     # ------------------------------------------------------------- data backup / restore
 
