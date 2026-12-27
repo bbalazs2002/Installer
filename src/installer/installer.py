@@ -661,11 +661,15 @@ class Installer:
         if review.flagged:
             lines += ["", "Settings in the compose file that deserve a look (marked !!):"]
             lines += [f"  !! {line}" for line in review.flagged]
+        ask = bool(lines)
+        if review.notices:
+            lines += ["", "Limits set in the compose file (marked !, for your information):"]
+            lines += [f"  !  {line}" for line in review.notices]
         if not lines:
             return
         self.d.channel.notify("\n".join(lines), title="Compose review", scroll=True)
         self.d.log.info("New installation compose review:\n" + "\n".join(lines))
-        if not self.d.channel.ask(
+        if ask and not self.d.channel.ask(
             Question(
                 Decision.ACCEPT_COMPOSE, "Continue with these settings?", title="Compose review"
             )

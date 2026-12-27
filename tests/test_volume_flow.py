@@ -92,6 +92,14 @@ class ReviewTests(VolumeCase):
             self.install("0.1.0", manifest_edits={"database": {"required": False}}, compose=compose)
         self.assertTrue(any("!! privileged: true" in c.text for c in self.ui.calls))
 
+    def test_limits_in_a_new_compose_are_listed_without_asking(self) -> None:
+        self.mounts.clear()
+        self.top.clear()
+        compose = "services:\n  app:\n    image: x\n    mem_limit: 1g\n"
+        self.install("0.1.0", manifest_edits={"database": {"required": False}}, compose=compose)
+        self.assertEqual([c for c in self.ui.calls if c.kind == "confirm"], [])
+        self.assertTrue(any("mem_limit: 1g" in c.text for c in self.ui.calls))
+
     def test_unnamed_volumes_are_reported(self) -> None:
         self.mounts.append({"type": "volume", "target": "/cache"})
         self.first()

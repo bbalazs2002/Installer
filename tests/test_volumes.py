@@ -312,6 +312,42 @@ class ComposeReviewTests(unittest.TestCase):
         review = review_new_compose(self.BASE + '    ports:\n      - "8080:80"\n')
         self.assertEqual(review.flagged, ('- "8080:80"',))
 
+    def test_limits_are_noticed_but_never_asked_about(self) -> None:
+        for line in ("mem_limit: 512m", "cpus: 1.5", "pids_limit: 200", "memswap_limit: 1g"):
+            review = review_compose(self.BASE, self.BASE + f"    {line}\n")
+            self.assertEqual(review.flagged, (), line)
+            self.assertEqual(review.notices, (line,))
+            self.assertFalse(review.needs_confirmation)
+            self.assertIn(f"! +    {line}", review.diff)
+            self.assertNotIn("!!", review.diff)
+
+    def test_a_risky_line_is_never_downgraded_to_a_notice(self) -> None:
+        review = review_compose(self.BASE, self.BASE + "    privileged: true # cpus\n")
+        self.assertEqual(review.notices, ())
+        self.assertTrue(review.needs_confirmation)
+
+    def test_no_new_privileges_in_its_one_line_form_is_fine(self) -> None:
+        for text in (
+            "security_opt: [no-new-privileges:true]",
+            'security_opt: ["no-new-privileges:true"]',
+        ):
+            review = review_compose(self.BASE, self.BASE + f"    {text}\n")
+            self.assertEqual((review.flagged, review.notices), ((), ()), text)
+
+    def test_other_security_options_stay_risky(self) -> None:
+        for text in (
+            "security_opt: [seccomp:unconfined]",
+            "security_opt: [no-new-privileges:false]",
+            "security_opt: [no-new-privileges:true, apparmor:unconfined]",
+            "security_opt:",
+        ):
+            review = review_compose(self.BASE, self.BASE + f"    {text}\n")
+            self.assertTrue(review.needs_confirmation, text)
+
+    def test_a_new_compose_lists_the_notices(self) -> None:
+        review = review_new_compose(self.BASE + "    mem_limit: 1g\n")
+        self.assertEqual((review.flagged, review.notices), ((), ("mem_limit: 1g",)))
+
     def test_build_is_still_detected(self) -> None:
         self.assertTrue(review_new_compose(self.BASE + "    build: .\n").build_present)
 
