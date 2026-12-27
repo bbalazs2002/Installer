@@ -39,6 +39,7 @@ from .lock import FileLock
 from .logging_ import Logger
 from .manifest import BASE_PATH_ENV, Manifest, ManifestError, load_manifest
 from .plan import ConfirmKind, Plan, PlanKind, PlanRequest, build_plan, format_plan
+from .services import plan_services, verdict
 from .state import (
     DatabaseInfo,
     InstallInfo,
@@ -906,7 +907,7 @@ class Installer:
                     response = d.health(url)
                     if is_healthy(response, manifest.health_version_field, version):
                         d.log.info(f"The application is healthy ({url}).")
-                        return None
+                        return self._wait_services(manifest, compose_file, layout)
                     last = f"HTTP {response.status}, does not report the expected version"
                 except OSError:
                     last = "not responding"
@@ -920,6 +921,54 @@ class Installer:
                     text += "\n" + self._logs(manifest, compose_file, layout, tail=3)
                 bar.update(min(percent, 99), text)
                 d.sleep(1.0)
+
+    def _wait_services(self, manifest: Manifest, compose_file: Path, layout: Layout) -> str | None:
+        """Wait for the other services that have a health check; ``None`` when all is well.
+
+        A service marked ``optional`` that does not become healthy only produces a warning.
+        """
+        d = self.d
+        try:
+            model = parse_compose_config(
+                d.docker.compose_config(manifest.project_name, compose_file, layout.compose_env)
+            )
+        except (DockerError, ValueError):
+            return None  # the compose file was already checked; do not fail the start for this
+        waited = [p for p in plan_services(manifest, model) if p.health == "docker"]
+        if not waited:
+            return None
+        started = d.monotonic()
+        pending = {p.name: p for p in waited}
+        problems: list[str] = []
+        while pending:
+            try:
+                states = {
+                    s.name: s
+                    for s in d.docker.compose_services(
+                        manifest.project_name, compose_file, layout.compose_env
+                    )
+                }
+            except DockerError:
+                states = {}
+            for name, plan in list(pending.items()):
+                status, text = verdict(plan, states)
+                timed_out = d.monotonic() - started >= plan.timeout_seconds
+                if status == "ok":
+                    d.log.info(f"The service {name} is healthy.")
+                    del pending[name]
+                elif status == "failed" or timed_out:
+                    del pending[name]
+                    message = f"The service {name} did not become healthy ({text})."
+                    if plan.optional:
+                        d.log.warning(f"{message} It is optional, the start goes on.")
+                        d.channel.notify(message + " It is optional, so the start goes on.")
+                    else:
+                        problems.append(message)
+            if problems:
+                return " ".join(problems)
+            if pending:
+                d.sleep(1.0)
+        return None
 
     def _logs(self, manifest: Manifest, compose_file: Path, layout: Layout, tail: int) -> str:
         try:

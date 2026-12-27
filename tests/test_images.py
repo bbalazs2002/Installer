@@ -4,8 +4,11 @@ import shutil
 import unittest
 from typing import Any
 
+from installer.docker import ServiceState
+from installer.docker_cli import parse_ps_json
 from installer.installer import GIB, ReleaseError
-from installer.state import load_install_info
+from installer.state import load_install_info, load_installs
+from installer.status import collect_status, format_status
 
 from .appsupport import REPO, AppTestCase
 
@@ -198,6 +201,85 @@ class HelperImageTests(MultiImageCase):
         from installer.envfile import read_env
 
         return read_env(env)["APP_VERSION"]
+
+
+def healthy(*names: str) -> list[ServiceState]:
+    return [ServiceState(n, "running", "healthy") for n in names]
+
+
+class ServiceHealthTests(MultiImageCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.docker.config_handler = lambda project, compose, env: {
+            "services": {
+                "app": {"image": "investment:0.1.0"},
+                "compiler": {
+                    "image": "investment-compiler:0.1.0",
+                    "healthcheck": {"test": ["CMD", "true"]},
+                },
+            },
+            "volumes": {},
+        }
+
+    def test_the_start_waits_for_a_service_with_a_healthcheck(self) -> None:
+        calls = []
+
+        def states() -> list[ServiceState]:
+            calls.append(1)
+            return (
+                healthy("compiler")
+                if len(calls) > 2
+                else [ServiceState("compiler", "running", "starting")]
+            )
+
+        self.docker.services_handler = states
+        self.install2("0.1.0")
+        self.assertGreater(len(calls), 2)
+
+    def test_an_unhealthy_required_service_fails_the_start(self) -> None:
+        self.docker.service_states = [ServiceState("compiler", "exited", "")]
+        with self.assertRaises(Exception) as caught:
+            self.install2("0.1.0")
+        self.assertIn("compiler", str(caught.exception) + str(self.ui.calls))
+
+    def test_an_optional_service_only_warns(self) -> None:
+        self.docker.service_states = [ServiceState("compiler", "exited", "")]
+        services = {"services": {"compiler": {"optional": True}}}
+        self.install2("0.1.0", manifest_edits=services)
+        self.assertIsNotNone(load_install_info(self.target))
+
+    def test_health_none_skips_the_wait(self) -> None:
+        self.docker.service_states = []
+        services = {"services": {"compiler": {"health": "none"}}}
+        self.install2("0.1.0", manifest_edits=services)
+        self.assertIsNotNone(load_install_info(self.target))
+
+    def test_status_lists_the_services(self) -> None:
+        self.docker.service_states = healthy("compiler")
+        self.install2("0.1.0", manifest_edits={"services": {"compiler": {"optional": True}}})
+        records = load_installs(self.state_dir / "installs.json")
+        (status,) = collect_status(records, self.docker, self.fake_health)
+        rows = {r["name"]: r for r in status.services}
+        self.assertEqual(rows["compiler"]["state"], "healthy")
+        self.assertTrue(rows["compiler"]["optional"])
+        self.assertTrue(rows["app"]["main"])
+        self.assertIn("compiler (optional)  healthy", format_status([status]))
+
+
+class PsParsingTests(unittest.TestCase):
+    def test_a_json_array(self) -> None:
+        text = '[{"Service":"app","State":"running","Health":""},{"Service":"w","State":"running","Health":"healthy"}]'
+        self.assertEqual(
+            parse_ps_json(text),
+            [ServiceState("app", "running", ""), ServiceState("w", "running", "healthy")],
+        )
+
+    def test_json_lines(self) -> None:
+        text = '{"Service":"app","State":"exited"}\n{"Service":"w","State":"running"}\n'
+        self.assertEqual([s.name for s in parse_ps_json(text)], ["app", "w"])
+
+    def test_nothing(self) -> None:
+        self.assertEqual(parse_ps_json(""), [])
 
 
 if __name__ == "__main__":

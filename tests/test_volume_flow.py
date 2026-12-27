@@ -103,8 +103,9 @@ class ReviewTests(VolumeCase):
         seen: list[dict[str, str]] = []
 
         def handler(project: str, compose: Path, env: Path) -> dict[str, Any]:
+            if not seen:  # the review before the start; later calls come from the health wait
+                assert (compose.parent / ".env.production").exists()  # compose needs the env_file
             seen.append(read_env(env))
-            assert (compose.parent / ".env.production").exists()  # compose needs the env_file
             return {"services": {"app": {"volumes": self.mounts}}, "volumes": self.top}
 
         self.docker.config_handler = handler

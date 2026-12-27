@@ -14,7 +14,15 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from .docker import ContainerInfo, Docker, DockerError, DockerInfo, ExecResult, HelperMount
+from .docker import (
+    ContainerInfo,
+    Docker,
+    DockerError,
+    DockerInfo,
+    ExecResult,
+    HelperMount,
+    ServiceState,
+)
 from .logging_ import Redactor
 
 DEFAULT_TIMEOUT = 120.0
@@ -173,6 +181,14 @@ class SubprocessDocker(Docker):
         result = self._check(self._run(args, cwd=compose_file.parent), "Querying the status")
         return self._redactor.redact(result.stdout.decode("utf-8", errors="replace"))
 
+    def compose_services(
+        self, project: str, compose_file: Path, env_file: Path
+    ) -> list[ServiceState]:
+        args = [*self._compose_args(project, compose_file, env_file), "ps", "--all"]
+        args += ["--format", "json"]
+        result = self._check(self._run(args, cwd=compose_file.parent), "Querying the services")
+        return parse_ps_json(result.stdout.decode("utf-8", errors="replace"))
+
     def compose_logs(
         self, project: str, compose_file: Path, env_file: Path, *, tail: int = 50
     ) -> str:
@@ -255,6 +271,29 @@ class SubprocessDocker(Docker):
         # Whatever comes back may be shown or logged: mask it here, at the single exit.
         masked = self._redactor.redact(result.stderr.decode("utf-8", errors="replace"))
         return ExecResult(result.returncode, result.stdout, masked.encode("utf-8"))
+
+
+def parse_ps_json(text: str) -> list[ServiceState]:
+    """``docker compose ps --format json``: a JSON array (older Compose: one object per line)."""
+    text = text.strip()
+    if not text:
+        return []
+    try:
+        if text.startswith("["):
+            items = json.loads(text)
+        else:
+            items = [json.loads(line) for line in text.splitlines() if line.strip()]
+    except ValueError as exc:
+        raise DockerError("The output of docker compose ps cannot be understood.") from exc
+    states: list[ServiceState] = []
+    for item in items:
+        if isinstance(item, dict) and isinstance(item.get("Service"), str):
+            states.append(
+                ServiceState(
+                    item["Service"], str(item.get("State") or ""), str(item.get("Health") or "")
+                )
+            )
+    return states
 
 
 def _parse_inspect(item: dict[str, Any]) -> ContainerInfo:

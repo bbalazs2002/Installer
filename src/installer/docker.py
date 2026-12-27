@@ -39,6 +39,15 @@ class ContainerInfo:
 
 
 @dataclass(frozen=True)
+class ServiceState:
+    """One compose service as ``docker compose ps`` reports it."""
+
+    name: str
+    state: str  # running, exited, restarting, created, ...
+    health: str = ""  # "", starting, healthy, unhealthy (empty: no healthcheck)
+
+
+@dataclass(frozen=True)
 class ExecResult:
     returncode: int
     stdout: bytes = b""
@@ -97,6 +106,12 @@ class Docker(ABC):
 
     @abstractmethod
     def compose_ps(self, project: str, compose_file: Path, env_file: Path) -> str: ...
+
+    @abstractmethod
+    def compose_services(
+        self, project: str, compose_file: Path, env_file: Path
+    ) -> list[ServiceState]:
+        """The state of every service container of the project (stopped ones included)."""
 
     @abstractmethod
     def compose_logs(

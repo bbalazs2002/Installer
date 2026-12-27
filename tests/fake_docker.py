@@ -16,6 +16,7 @@ from installer.docker import (
     DockerInfo,
     ExecResult,
     HelperMount,
+    ServiceState,
 )
 
 
@@ -46,6 +47,8 @@ class FakeDocker(Docker):
         self.containers: dict[str, ContainerInfo] = {}
         # What ``load_image`` makes available (the "contents" of the archive).
         self.archive_images: list[str] = []
+        self.service_states: list[ServiceState] = []
+        self.services_handler: Callable[[], list[ServiceState]] | None = None
         self.fail: set[str] = set()  # method names that raise DockerError
         self.free_root = "/var/lib/docker"
         self.logs = "app | starting..."
@@ -122,6 +125,14 @@ class FakeDocker(Docker):
     def compose_ps(self, project: str, compose_file: Path, env_file: Path) -> str:
         self._record("compose_ps", project)
         return "app running"
+
+    def compose_services(
+        self, project: str, compose_file: Path, env_file: Path
+    ) -> list[ServiceState]:
+        self._record("compose_services", project)
+        if self.services_handler is not None:
+            return self.services_handler()
+        return list(self.service_states)
 
     def compose_logs(
         self, project: str, compose_file: Path, env_file: Path, *, tail: int = 50

@@ -16,6 +16,7 @@ from .docker import Docker, DockerError
 from .health import HealthChecker
 from .installer import MANIFEST_ASSET, Layout
 from .manifest import Manifest, ManifestError, load_manifest
+from .services import describe, plan_services
 from .state import InstallRecord, StateError, load_install_info
 from .versions import Version
 from .volumebackup import measure_volume
@@ -34,6 +35,9 @@ class InstallStatus:
     note: str = ""
     # One entry per data volume: name, kind, mountPath, backup, sizeBytes, lastBackup.
     volumes: tuple[dict[str, object], ...] = ()
+    # One entry per compose service when the release has more than the main one:
+    # name, main, optional, state ("running", "healthy", "exited", ...).
+    services: tuple[dict[str, object], ...] = ()
 
     def to_json(self) -> dict[str, object]:
         return asdict(self)
@@ -99,8 +103,40 @@ def _one(record: InstallRecord, docker: Docker, health: HealthChecker) -> Instal
     except OSError:
         pass
     volumes = _volume_rows(docker, manifest, layout, info.version)
+    services = _service_rows(docker, manifest, layout, info.version)
     return InstallStatus(**base, version=info.version, port=port, health=status,
-                         containers=containers, note=note, volumes=volumes)  # fmt: skip
+                         containers=containers, note=note, volumes=volumes,
+                         services=services)  # fmt: skip
+
+
+def _service_rows(
+    docker: Docker, manifest: Manifest, layout: Layout, version: str
+) -> tuple[dict[str, object], ...]:
+    """The services of a multi-service release; nothing for a release with only one."""
+    compose_file = layout.release_dir(version) / manifest.compose_file
+    try:
+        model = parse_compose_config(
+            docker.compose_config(manifest.project_name, compose_file, layout.compose_env)
+        )
+        if len(model.images) < 2:
+            return ()
+        states = {
+            s.name: s
+            for s in docker.compose_services(
+                manifest.project_name, compose_file, layout.compose_env
+            )
+        }
+    except (DockerError, ValueError):
+        return ()
+    return tuple(
+        {
+            "name": p.name,
+            "main": p.main,
+            "optional": p.optional,
+            "state": describe(p, states.get(p.name)),
+        }
+        for p in plan_services(manifest, model)
+    )
 
 
 def _volume_rows(
@@ -167,6 +203,11 @@ def format_status(items: Sequence[InstallStatus]) -> str:
         if item.containers:
             lines.append("  containers:")
             lines += [f"    {line}" for line in item.containers.splitlines()]
+        if item.services:
+            lines.append("  services:")
+            for srv in item.services:
+                role = "main" if srv["main"] else ("optional" if srv["optional"] else "required")
+                lines.append(f"    {srv['name']} ({role})  {srv['state']}")
         if item.volumes:
             lines.append("  data volumes:")
             for row in item.volumes:
