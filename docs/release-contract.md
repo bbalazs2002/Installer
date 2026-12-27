@@ -16,6 +16,9 @@ that GitHub adds automatically are never downloaded by the installer.
 | `migrations.txt` | one database migration name per line (if there is a database; otherwise empty) |
 | `SHA256SUMS` | the SHA-256 sums of the four files above (`sha256sum` format) |
 
+- A release with more than one image (`schemaVersion: 2`) carries one more `*.tar.gz` asset per
+  extra image, named in `deploy.json` (`images[].asset`, see section 3); each one is listed in
+  `SHA256SUMS` too.
 - The version is SemVer (`vMAJOR.MINOR.PATCH[-prerelease]`). Pre-releases are marked by GitHub's
   `prerelease` flag; the installer never shows a draft release.
 - Versions are compared by SemVer 2.0 rules (a pre-release is lower than its final release,
@@ -51,6 +54,43 @@ networks:
     external: true
     name: "${DB_NETWORK}"
 ```
+
+### Several services (`schemaVersion: 2`)
+
+A compose file may run several services. One of them is the **main service** (`app` unless
+`mainService` says otherwise): it answers the health endpoint and is always running. Every other
+service is a *secondary* service; it can be marked `optional` in `deploy.json`, and only an
+optional service can be stopped by the operator (`installer service`, menu *Services*).
+
+- **Every image must be shipped.** Each service's `image:` (after Compose resolved
+  `${APP_VERSION}`) must be one of the images named in `deploy.json` with the release's version
+  as tag, e.g. `investment-compiler:${APP_VERSION}`. An image that would be downloaded from the
+  internet (`redis:7`, `postgres:16`, ...), a service without an image and an image of another
+  version are **blockers** at install time. The installer starts the containers with
+  `docker compose up --pull never`, so it never pulls anything; this applies to schemaVersion 1
+  releases too.
+- **The database network.** Only the service that needs the database joins the external `db`
+  network; the others stay on the project's own network.
+- **Health.** A service with a compose `healthcheck` is waited for after the main service is
+  healthy (`services.<name>.health`, see below). A required service that does not become healthy
+  fails the start (and the usual recovery choices apply); an `optional` one only produces a
+  warning.
+- **The main service cannot be stopped on its own.** An optional service that the operator
+  stopped stays stopped through updates and restarts; `installer service <app> <service> start`
+  undoes that.
+
+### What the compose review marks
+
+The text difference between the installed and the new compose file is always shown. Added or
+changed lines are marked in two tiers:
+
+- `!!`: risky (`volumes`, `privileged`, `cap_add`, `network_mode`, `security_opt`, a port that is
+  not bound to loopback, ...). A person has to confirm; an unattended `update` stops (exit 4).
+  The one exception is the exact single-line form `security_opt: [no-new-privileges:true]`,
+  which only hardens the container.
+- `!`: a notice (`mem_limit`, `memswap_limit`, `mem_reservation`, `cpus`, `pids_limit`). Shown,
+  but never asked about and never stops an unattended update, so that resource limits are visible
+  without getting in the way.
 
 ### Data volumes (anything the application keeps outside the image)
 
@@ -93,7 +133,7 @@ For the backup the image must contain `sh` and `tar` (every Debian/Alpine/busybo
 does; a distroless image does not). The installer starts a throw-away container of the
 application's own image for it, so nothing has to be downloaded.
 
-## 3. `deploy.json` (`schemaVersion: 1`)
+## 3. `deploy.json` (`schemaVersion: 1` or `2`)
 
 ```json
 {
@@ -175,6 +215,32 @@ the installer hard-codes nothing and reads everything from the downloaded `deplo
     the status screen say so);
   - `description`: shown in the plan.
   Names, `mountPath`s and `hostPath`s must be unique.
+- **`schemaVersion: 2`** adds the fields below. A release that uses any of them with
+  `schemaVersion: 1` is rejected, and an installer older than 0.4.0 rejects every version 2
+  release ("update the installer").
+  - `images`: `[{ "name": "investment", "asset": "image.tar.gz" }, { "name": "investment-compiler",
+    "asset": "image-compiler.tar.gz" }]`. At most 8; `name` is `^[a-z][a-z0-9-]{0,40}$`; each
+    `asset` is a unique `*.tar.gz` (not `deploy.json` or `SHA256SUMS`). It replaces `image`; if
+    both are given `image.name` must equal the first entry. The first image is the default one for
+    helper containers (a volume's backup uses the image of the service that mounts it). With
+    version 1, `image` is the single image in `image.tar.gz`.
+  - `mainService`: the compose service that answers the health endpoint (default `app`).
+  - `services`: per compose service `{ "health": "docker" | "none", "timeoutSeconds": N,
+    "optional": true }`. `health` defaults to `docker` if the service has a compose
+    healthcheck, else `none`. The main service takes neither `health` nor `optional`. Service
+    names are `^[a-z][a-z0-9_-]{0,40}$`.
+
+  Example of the additions:
+
+  ```json
+  "schemaVersion": 2,
+  "images": [
+    { "name": "investment", "asset": "image.tar.gz" },
+    { "name": "investment-compiler", "asset": "image-compiler.tar.gz" }
+  ],
+  "mainService": "app",
+  "services": { "compiler": { "health": "docker", "timeoutSeconds": 60, "optional": true } }
+  ```
 - **`keep`**: how many earlier releases to keep (default 3).
 - **`proxy.snippet`**: informational only, printed at the end of an installation. `{port}` is
   substituted, and so is `{basePath}` by the value of the `BASE_PATH` variable of the
@@ -183,7 +249,7 @@ the installer hard-codes nothing and reads everything from the downloaded `deplo
 - **`postInstall`**: to-do items printed at the end of an installation.
 
 Unknown keys are accepted with a warning (forward compatibility), but a missing required field
-(`schemaVersion`, `name`, `image`, `port`, `health`) is an error. A larger `schemaVersion` is
+(`schemaVersion`, `name`, `image`, `port`, `health`) is an error. A `schemaVersion` above 2 is
 rejected ("update the installer").
 
 ## 4. Backups, restores and what is never deleted

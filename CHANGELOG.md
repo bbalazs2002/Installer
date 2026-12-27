@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.0
+
+- **Releases with several services and images** (`deploy.json` `schemaVersion: 2`): `images[]`
+  (one `*.tar.gz` asset each), `mainService` and `services.<name>` (`health`, `timeoutSeconds`,
+  `optional`). Version 1 releases work unchanged; an older installer rejects version 2.
+- **No image is ever downloaded.** Every image a compose service runs must be one the release
+  ships; anything else (an image from a registry, a service without an image, another version) is
+  a blocker, and the containers start with `--pull never`. This also applies to version 1.
+- **Per-service health.** After the main service is healthy the installer waits for the other
+  services that have a healthcheck; a required one failing fails the start, an `optional` one is
+  a warning. `status` (and `--json`) lists the services.
+- **Optional services can be controlled**: `installer service <app> <service>
+  stop|start|restart|status`, and a *Services* menu with CPU and memory. The main and required
+  services are refused. A stopped service stays stopped through updates, restarts and backups.
+- **Compose review in two tiers.** `!!` (risky) still needs a confirmation; the new `!` notice
+  (`mem_limit`, `memswap_limit`, `mem_reservation`, `cpus`, `pids_limit`) is shown but never asked
+  about and never stops an unattended update. `security_opt: [no-new-privileges:true]` (one-line
+  form) is no longer flagged.
+- Volume backups run with the image of the service that mounts the volume.
+
 ## 0.3.0
 
 - **Every operation is available as a command**, for scripts such as an automatic updater:

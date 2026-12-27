@@ -135,6 +135,7 @@ Installer — main menu
  Roll back to a previous version
  Backups (database and volumes: back up, restore, delete old)
  Status
+ Services (stop / start optional ones)
  Logs
  Settings (GitHub token, known repositories)
  Update the installer
@@ -164,6 +165,7 @@ operations; the difference is only who answers the questions. There is no `--yes
 | `installer cleanup <app> [--delete]` | list (or delete) backups older than a year; the newest of each series stays |
 | `installer env list <app> [--json]` | the variables of an application, secrets masked |
 | `installer env set <app> NAME --stdin [--restart]` | set one variable, the value read from stdin |
+| `installer service <app> <service> stop\|start\|restart\|status [--json]` | control one optional service of a multi-service application; the choice survives updates |
 | `installer self-update [--check] [--json]` | update `installer.pyz` itself |
 
 Exit codes: `0` success, `1` failure, `2` cancelled by the user, `3` a prerequisite is missing,
@@ -284,7 +286,8 @@ finds it taken fails at once instead of waiting.
 
 Every release of an installable repository must carry exactly the assets defined in the contract
 (`deploy.json`, `docker-compose.deploy.yml`, `image.tar.gz`, `migrations.txt`, `SHA256SUMS`). The
-details, the fields of `deploy.json` and an example are in
+details, the fields of `deploy.json` (including releases with several images and services) and
+an example are in
 [docs/release-contract.md](docs/release-contract.md).
 
 ## Development
