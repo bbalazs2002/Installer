@@ -68,7 +68,12 @@ class VolumeBackups:
     def archive(
         self, volume: ResolvedVolume, image: str, version: str, directory: Path, now: datetime
     ) -> Path:
-        """Archive one volume into ``directory``; raises on any failure (file removed)."""
+        """Archive one volume into ``directory``; raises on any failure (file removed).
+
+        The helper container runs the image of the service that mounts the volume
+        (``volume.image``); ``image`` is the fallback.
+        """
+        image = volume.image or image
         if not self._docker.image_exists(image):
             raise VolumeBackupError(f"The image {image} is not in Docker.")
         directory.mkdir(parents=True, exist_ok=True)
@@ -176,6 +181,7 @@ class VolumeBackups:
             self._log.info(f"The volume {volume.name} was restored from {archive.name}.")
 
     def _restore_one(self, volume: ResolvedVolume, image: str, archive: Path, safety: Path) -> None:
+        image = volume.image or image
         try:
             _read_back(archive)
             result = self._docker.run_helper(
@@ -202,6 +208,7 @@ class VolumeBackups:
 
 def measure_volume(docker: Docker, volume: ResolvedVolume, image: str) -> int | None:
     """The size of a volume's contents in bytes (``du``), or ``None`` if unknown."""
+    image = volume.image or image
     try:
         if not docker.image_exists(image):
             return None

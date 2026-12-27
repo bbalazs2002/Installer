@@ -125,7 +125,7 @@ def _volume_rows(
         resolved = {v.name: v for v in check.resolved}
     except (DockerError, ValueError):
         pass
-    image = f"{manifest.image_name}:{Version.parse(version).image_tag}"
+    image = manifest.image_refs(Version.parse(version).image_tag)[0]
     newest: dict[str, str] = {}
     for item in list_volume_backups(layout.backups):  # newest first
         newest.setdefault(item.database, item.created)

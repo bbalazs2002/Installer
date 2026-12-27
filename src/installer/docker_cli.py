@@ -157,7 +157,8 @@ class SubprocessDocker(Docker):
     def compose_up(
         self, project: str, compose_file: Path, env_file: Path, *, force_recreate: bool = False
     ) -> None:
-        args = [*self._compose_args(project, compose_file, env_file), "up", "-d"]
+        # Never pull: every image a release runs comes out of its own assets.
+        args = [*self._compose_args(project, compose_file, env_file), "up", "-d", "--pull", "never"]
         if force_recreate:
             args.append("--force-recreate")
         # The project directory (relative env_file, etc.) is the compose file's directory.

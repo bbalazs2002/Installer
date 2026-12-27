@@ -58,6 +58,7 @@ from .volumes import (
     UID_ENV,
     ResolvedVolume,
     VolumeCheck,
+    check_images,
     check_volumes,
     describe,
     parse_compose_config,
@@ -321,8 +322,8 @@ class _Run:
     stopped: tuple[str, Path] | None = None  # (project, compose file) to start again
 
     @property
-    def image_ref(self) -> str:
-        return f"{self.manifest.image_name}:{self.version.image_tag}"
+    def image_refs(self) -> tuple[str, ...]:
+        return self.manifest.image_refs(self.version.image_tag)
 
 
 @dataclass(frozen=True)
@@ -387,8 +388,9 @@ class Installer:
                 repo, release, manifest.migrations_asset, directory, sums
             )
             migrations = parse_migrations(path.read_text(encoding="utf-8"))
-        if IMAGE_ASSET not in sums:
-            raise ReleaseError("SHA256SUMS does not contain the sum of image.tar.gz.")
+        for image in manifest.images:
+            if image.asset not in sums:
+                raise ReleaseError(f"SHA256SUMS does not contain the sum of {image.asset}.")
         return ReleaseMeta(manifest, migrations, sums, directory)
 
     def preflight(
@@ -400,8 +402,8 @@ class Installer:
             self.d.docker.info()
         except DockerError as exc:
             problems.append(str(exc))
-        image = release.asset(IMAGE_ASSET)
-        needed = (image.size if image else 0) * 3 + GIB
+        sizes = [release.asset(i.asset) for i in meta.manifest.images]
+        needed = sum(a.size for a in sizes if a is not None) * 3 + GIB
         roots = [("the target directory", target)]
         try:
             docker_root = self.d.docker.root_dir()
@@ -530,16 +532,20 @@ class Installer:
             names.append(manifest.migrations_asset)
         for name in names:
             shutil.copy2(meta.directory / name, staging / name)
-        image_path = staging / IMAGE_ASSET
-        expected = meta.sums[IMAGE_ASSET]
-        if image_path.exists() and sha256_file(image_path) == expected:
-            self.d.log.info("The image is already downloaded and verified (restarted run).")
-        else:
-            asset = job.release.asset(IMAGE_ASSET)
-            assert asset is not None
-            self._download(job.repo, job.release, IMAGE_ASSET, image_path, show_progress=True)
+        for image in manifest.images:
+            image_path = staging / image.asset
+            expected = meta.sums[image.asset]
+            if image_path.exists() and sha256_file(image_path) == expected:
+                self.d.log.info(
+                    f"{image.asset} is already downloaded and verified (restarted run)."
+                )
+                continue
+            asset = job.release.asset(image.asset)
+            if asset is None:
+                raise ReleaseError(f"The release has no {image.asset} asset.")
+            self._download(job.repo, job.release, image.asset, image_path, show_progress=True)
             try:
-                verify_file(image_path, expected, IMAGE_ASSET)
+                verify_file(image_path, expected, image.asset)
             except ReleaseError:
                 image_path.unlink(missing_ok=True)
                 raise
@@ -619,6 +625,11 @@ class Installer:
             model = parse_compose_config(config)
         except ValueError as exc:
             raise ReleaseError(f"The compose configuration cannot be understood: {exc}") from exc
+        image_problems = check_images(model, run.image_refs)
+        if image_problems:
+            raise ReleaseError(
+                "The release runs images it does not ship:\n  - " + "\n  - ".join(image_problems)
+            )
         check = check_volumes(
             model, manifest.volumes, project=manifest.project_name, data_dir=str(layout.data_dir)
         )
@@ -740,7 +751,7 @@ class Installer:
             raise InstallerError(
                 f"The installed release's descriptor is unreadable: {exc}"
             ) from exc
-        image = f"{manifest.image_name}:{Version.parse(info.version).image_tag}"
+        image = manifest.image_refs(Version.parse(info.version).image_tag)[0]
         volumes: tuple[ResolvedVolume, ...] = ()
         if manifest.volumes:
             try:
@@ -806,17 +817,18 @@ class Installer:
 
     def _load_image(self, run: _Run, staging: Path) -> None:
         docker = self.d.docker
-        if docker.image_exists(run.image_ref):
-            self.d.log.info(f"The image {run.image_ref} is already loaded.")
-        else:
-            docker.load_image(staging / IMAGE_ASSET)
-            if not docker.image_exists(run.image_ref):
-                raise ReleaseError(
-                    f"The loaded images do not include {run.image_ref}. "
-                    "The release's image tag does not match its version."
-                )
-        # The image lives in Docker now; no second copy stays on disk.
-        (staging / IMAGE_ASSET).unlink(missing_ok=True)
+        for image, ref in zip(run.manifest.images, run.image_refs, strict=True):
+            if docker.image_exists(ref):
+                self.d.log.info(f"The image {ref} is already loaded.")
+            else:
+                docker.load_image(staging / image.asset)
+                if not docker.image_exists(ref):
+                    raise ReleaseError(
+                        f"The loaded images do not include {ref}. "
+                        "The release's image tag does not match its version."
+                    )
+            # The image lives in Docker now; no second copy stays on disk.
+            (staging / image.asset).unlink(missing_ok=True)
 
     def _write_compose_env(
         self, layout: Layout, manifest: Manifest, version: Version, port: int,
@@ -965,8 +977,7 @@ class Installer:
         can_restore_data = False
         if prior is not None and prior.version != str(run.version):
             previous_dir = run.layout.release_dir(prior.version)
-            previous_image = f"{run.manifest.image_name}:{Version.parse(prior.version).image_tag}"
-            available = previous_dir.is_dir() and self.d.docker.image_exists(previous_image)
+            available = previous_dir.is_dir() and self._images_present(run.layout, prior.version)
             if available:
                 # The new release may have migrated the database beyond the old release.
                 migrated = run.manifest.database is not None and not set(run.migrations) <= set(
@@ -1017,7 +1028,7 @@ class Installer:
             if run.volume_backups:
                 VolumeBackups(d.docker, d.channel, d.log).restore_all(
                     run.volume_backups,
-                    f"{prior_manifest.image_name}:{prior_version.image_tag}",
+                    prior_manifest.image_refs(prior_version.image_tag)[0],
                     app_name=prior_manifest.name,
                     backups_dir=layout.backups,
                     now=d.clock(),
@@ -1106,13 +1117,15 @@ class Installer:
             if Version.try_parse(name) is None or name in keep:
                 continue
             log.info(f"Deleting old release: {name}")
+            # The images are those of *that* release (its deploy.json may differ from this one).
+            refs = self._release_images(layout, name) or manifest.image_refs(name)
             shutil.rmtree(path, ignore_errors=True)
-            ref = f"{manifest.image_name}:{name}"
-            try:
-                if self.d.docker.image_exists(ref):
-                    self.d.docker.remove_image(ref)
-            except DockerError as exc:
-                log.warning(f"Deleting the image {ref} failed: {exc}")
+            for ref in refs:
+                try:
+                    if self.d.docker.image_exists(ref):
+                        self.d.docker.remove_image(ref)
+                except DockerError as exc:
+                    log.warning(f"Deleting the image {ref} failed: {exc}")
 
     # ---------------------------------------------------------------------- restart
 
@@ -1239,15 +1252,26 @@ class Installer:
             parsed = Version.try_parse(version)
             if parsed is None or not layout.release_dir(version).is_dir():
                 continue
-            try:
-                manifest = load_manifest(
-                    (layout.release_dir(version) / MANIFEST_ASSET).read_bytes()
-                )
-            except (OSError, ManifestError):
-                continue
-            if self.d.docker.image_exists(f"{manifest.image_name}:{parsed.image_tag}"):
+            if self._images_present(layout, version):
                 result.append(version)
         return result
+
+    @staticmethod
+    def _release_images(layout: Layout, version: str) -> tuple[str, ...] | None:
+        """The ``name:tag`` of every image of an installed release (``None`` if unreadable)."""
+        parsed = Version.try_parse(version)
+        if parsed is None:
+            return None
+        try:
+            manifest = load_manifest((layout.release_dir(version) / MANIFEST_ASSET).read_bytes())
+        except (OSError, ManifestError):
+            return None
+        return manifest.image_refs(parsed.image_tag)
+
+    def _images_present(self, layout: Layout, version: str) -> bool:
+        """Are all images of an installed release still in Docker?"""
+        refs = self._release_images(layout, version)
+        return bool(refs) and all(self.d.docker.image_exists(ref) for ref in refs or ())
 
     def rollback_to(self, target: Path, version_text: str) -> InstallResult:
         """Switch back to an earlier installed release (menu item 4)."""
@@ -1274,12 +1298,12 @@ class Installer:
             raise InstallerError(
                 f"The directory of release {version_text} is incomplete ({exc}). Download the release again."
             ) from exc
-        image_ref = f"{manifest.image_name}:{version.image_tag}"
-        if not d.docker.image_exists(image_ref):
-            raise InstallerError(
-                f"The image {image_ref} is no longer in Docker. Download the release again "
-                "through the Install / update menu."
-            )
+        for image_ref in manifest.image_refs(version.image_tag):
+            if not d.docker.image_exists(image_ref):
+                raise InstallerError(
+                    f"The image {image_ref} is no longer in Docker. Download the release again "
+                    "through the Install / update menu."
+                )
         migrations: tuple[str, ...] | None = None
         if manifest.migrations_asset is not None:
             try:

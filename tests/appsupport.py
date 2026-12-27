@@ -91,11 +91,13 @@ class AppTestCase(unittest.TestCase):
             spec.manifest["database"] = {"required": False}
         for key, value in kwargs.pop("manifest_edits", {}).items():
             spec.manifest[key] = value
+        spec.extra_images = kwargs.pop("extra_images", {})
         if "compose" in kwargs:
             spec.compose = kwargs.pop("compose")
         spec.prerelease = kwargs.pop("prerelease", False)
         release = self.github.add(spec, **kwargs)
-        self.docker.archive_images = [f"investment:{version}"]
+        images = spec.manifest.get("images") or [{"name": "investment"}]
+        self.docker.archive_images = [f"{i['name']}:{version}" for i in images]
         return release
 
     def run_install(self, version: str, **kwargs: Any) -> Any:

@@ -9,6 +9,7 @@ APP_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 DB_IDENT_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # A plain file name: no directory separators, no parent references.
+SERVICE_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,40}$")
 ASSET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -56,6 +57,10 @@ def is_db_identifier(value: str) -> bool:
 
 def is_env_name(value: str) -> bool:
     return ENV_NAME_RE.match(value) is not None
+
+
+def is_service_name(value: str) -> bool:
+    return SERVICE_NAME_RE.match(value) is not None
 
 
 def is_asset_name(value: str) -> bool:

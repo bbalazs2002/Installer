@@ -163,7 +163,7 @@ class InvalidManifestTests(unittest.TestCase):
 
     def test_newer_schema_version(self) -> None:
         data = example()
-        data["schemaVersion"] = 2
+        data["schemaVersion"] = 3
         self.assert_invalid(data, "Update the installer")
 
     def test_not_an_object(self) -> None:
@@ -250,6 +250,89 @@ class InvalidManifestTests(unittest.TestCase):
             data["keep"] = bad
             with self.subTest(keep=bad), self.assertRaises(ManifestError):
                 parse_manifest(data)
+
+
+def v2(**extra: Any) -> dict[str, Any]:
+    data = copy.deepcopy(EXAMPLE)
+    data["schemaVersion"] = 2
+    del data["image"]
+    data["images"] = [
+        {"name": "investment", "asset": "image.tar.gz"},
+        {"name": "investment-compiler", "asset": "image-compiler.tar.gz"},
+    ]
+    data.update(extra)
+    return data
+
+
+class SchemaV2Tests(unittest.TestCase):
+    def invalid(self, data: Any, fragment: str) -> None:
+        with self.assertRaises(ManifestError) as caught:
+            parse_manifest(data)
+        self.assertIn(fragment, str(caught.exception))
+
+    def test_a_version_1_manifest_has_one_image(self) -> None:
+        manifest = parse_manifest(EXAMPLE)
+        self.assertEqual(
+            [(i.name, i.asset) for i in manifest.images], [("investment", "image.tar.gz")]
+        )
+        self.assertEqual(manifest.image_refs("1.2.0"), ("investment:1.2.0",))
+        self.assertEqual((manifest.main_service, manifest.services), ("app", ()))
+
+    def test_several_images(self) -> None:
+        manifest = parse_manifest(v2())
+        self.assertEqual(manifest.image_name, "investment")
+        self.assertEqual(
+            manifest.image_refs("1.2.0"), ("investment:1.2.0", "investment-compiler:1.2.0")
+        )
+
+    def test_the_old_image_field_may_stay_if_it_matches_the_first_image(self) -> None:
+        parse_manifest(v2(image={"name": "investment"}))
+        self.invalid(v2(image={"name": "other"}), "first entry")
+
+    def test_image_rules(self) -> None:
+        self.invalid(v2(images=[]), "non-empty list")
+        self.invalid(v2(images=[{"name": "a", "asset": "a.zip"}]), ".tar.gz")
+        self.invalid(v2(images=[{"name": "a", "asset": "SHA256SUMS"}]), ".tar.gz")
+        self.invalid(v2(images=[{"name": "a", "asset": "../x.tar.gz"}]), "Invalid")
+        self.invalid(
+            v2(images=[{"name": "a", "asset": "x.tar.gz"}, {"name": "a", "asset": "y.tar.gz"}]),
+            "same name",
+        )
+        self.invalid(
+            v2(images=[{"name": "a", "asset": "x.tar.gz"}, {"name": "b", "asset": "x.tar.gz"}]),
+            "same asset",
+        )
+        self.invalid(v2(images=[{"name": "A B"}]), "Invalid images[0].name")
+
+    def test_the_default_asset(self) -> None:
+        manifest = parse_manifest(v2(images=[{"name": "investment"}]))
+        self.assertEqual(manifest.images[0].asset, "image.tar.gz")
+
+    def test_v2_fields_need_schema_version_2(self) -> None:
+        for key, value in (("images", [{"name": "a"}]), ("services", {}), ("mainService", "app")):
+            data = copy.deepcopy(EXAMPLE)
+            data[key] = value
+            self.invalid(data, "needs schemaVersion 2")
+
+    def test_services(self) -> None:
+        manifest = parse_manifest(
+            v2(services={"compiler": {"health": "docker", "timeoutSeconds": 180, "optional": True}})
+        )
+        (service,) = manifest.services
+        self.assertEqual(
+            (service.name, service.health, service.timeout_seconds, service.optional),
+            ("compiler", "docker", 180, True),
+        )
+        self.assertIs(manifest.service_by_name("compiler"), service)
+        self.assertIsNone(manifest.service_by_name("nope"))
+
+    def test_service_rules(self) -> None:
+        self.invalid(v2(services={"c": {"health": "http"}}), "must be one of")
+        self.invalid(v2(services={"C!": {}}), "Invalid service name")
+        self.invalid(v2(services={"app": {"optional": True}}), "main service")
+        self.invalid(v2(services={"app": {"health": "docker"}}), "main service")
+        self.invalid(v2(mainService="App"), "Invalid mainService")
+        self.invalid(v2(services=[]), "must be an object")
 
 
 if __name__ == "__main__":

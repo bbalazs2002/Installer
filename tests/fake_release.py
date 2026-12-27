@@ -66,6 +66,8 @@ class ReleaseSpec:
     compose: str = COMPOSE
     migrations: Sequence[str] = ("m1",)
     image: bytes = b"fake-image-bytes" * 1000
+    # more image assets of a schemaVersion 2 release: asset name -> contents
+    extra_images: dict[str, bytes] = field(default_factory=dict)
     prerelease: bool = False
 
     def files(self) -> dict[str, bytes]:
@@ -75,6 +77,7 @@ class ReleaseSpec:
             "image.tar.gz": self.image,
             "migrations.txt": ("\n".join(self.migrations) + "\n").encode(),
         }
+        files.update(self.extra_images)
         files["SHA256SUMS"] = "".join(
             f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in files.items()
         ).encode()

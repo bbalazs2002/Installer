@@ -98,7 +98,7 @@ class SubprocessDockerTests(unittest.TestCase):
             call["command"],
             [
                 "docker", "compose", "-p", "investment", "-f", str(compose),
-                "--env-file", str(env), "up", "-d", "--force-recreate",
+                "--env-file", str(env), "up", "-d", "--pull", "never", "--force-recreate",
             ],
         )  # fmt: skip
         self.assertEqual(call["cwd"], compose.parent)

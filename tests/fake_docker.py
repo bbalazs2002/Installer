@@ -134,8 +134,20 @@ class FakeDocker(Docker):
         if self.config_handler is not None:
             config = self.config_handler(project, compose_file, env_file)
             if config is not None:
-                return config
+                return self._with_images(config, env_file)
         return {"name": project, "services": {}, "volumes": {}}
+
+    @staticmethod
+    def _with_images(config: dict[str, Any], env_file: Path) -> dict[str, Any]:
+        """Give a service without an ``image`` the one the release ships (what Compose would
+        resolve from ``image: investment:${APP_VERSION}``)."""
+        from installer.envfile import read_env
+
+        tag = read_env(env_file).get("APP_VERSION", "0.0.0")
+        for body in (config.get("services") or {}).values():
+            if isinstance(body, dict) and "image" not in body:
+                body["image"] = f"investment:{tag}"
+        return config
 
     def volume_list(self, project: str) -> list[str]:
         self._record("volume_list", project)

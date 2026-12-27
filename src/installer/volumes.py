@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import posixpath
 import re
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import dataclass, field
 from typing import Any
 
 from .manifest import VolumeSpec
@@ -46,6 +47,10 @@ class ComposeVolumeModel:
     # top-level ``volumes:`` key -> the real Docker volume name Compose will use
     volume_names: dict[str, str]
     external: frozenset[str]  # keys declared ``external: true``
+    # service -> the image reference Compose resolved (``None``: the service has none)
+    images: dict[str, str | None] = field(default_factory=dict)
+    # services that define a healthcheck (and did not disable it)
+    healthchecks: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -54,6 +59,8 @@ class ResolvedVolume:
 
     spec: VolumeSpec
     source: str  # the Docker volume name, or the absolute host directory of a bind mount
+    # the image of a service that mounts it: the helper container for the backup uses it
+    image: str | None = None
 
     @property
     def name(self) -> str:
@@ -87,9 +94,16 @@ def parse_compose_config(data: Any) -> ComposeVolumeModel:
     if not isinstance(services, dict):
         raise ComposeConfigError("the compose services are not an object")
     mounts: list[Mount] = []
+    images: dict[str, str | None] = {}
+    healthchecks: set[str] = set()
     for service, body in services.items():
         if not isinstance(body, dict):
             continue
+        image = body.get("image")
+        images[str(service)] = str(image) if image else None
+        check = body.get("healthcheck")
+        if isinstance(check, dict) and check and not check.get("disable"):
+            healthchecks.add(str(service))
         for item in body.get("volumes") or []:
             if not isinstance(item, dict):
                 raise ComposeConfigError(f"service {service}: a volume entry is not an object")
@@ -112,7 +126,9 @@ def parse_compose_config(data: Any) -> ComposeVolumeModel:
         names[str(key)] = str(body.get("name") or key)
         if body.get("external"):
             external.add(str(key))
-    return ComposeVolumeModel(tuple(mounts), names, frozenset(external))
+    return ComposeVolumeModel(
+        tuple(mounts), names, frozenset(external), images, frozenset(healthchecks)
+    )
 
 
 def bind_source(spec: VolumeSpec, data_dir: str) -> str:
@@ -143,7 +159,7 @@ def check_volumes(
         if mount.type == "volume":
             _check_named(mount, model, named, project, problems, found, anonymous)
         elif mount.type == "bind":
-            _check_bind(mount, binds, data_dir, problems, found)
+            _check_bind(mount, binds, data_dir, problems, found, model.images)
         # tmpfs and other kinds hold no persistent data
 
     for spec in declared:
@@ -204,7 +220,7 @@ def _check_named(
             f"The compose file mounts the volume {key!r}, which deploy.json does not declare."
         )
         return
-    found[key] = ResolvedVolume(spec, real)
+    found[key] = ResolvedVolume(spec, real, model.images.get(mount.service))
 
 
 def _check_bind(
@@ -213,6 +229,7 @@ def _check_bind(
     data_dir: str,
     problems: list[str],
     found: dict[str, ResolvedVolume],
+    images: dict[str, str | None],
 ) -> None:
     source = _norm(mount.source)
     if any(source.endswith("/" + name) or source == name for name in DOCKER_SOCKET_NAMES):
@@ -239,7 +256,29 @@ def _check_bind(
                 f"({data_dir}); only ${{{DATA_DIR_ENV}}}/<directory> is allowed."
             )
         return
-    found[spec.name] = ResolvedVolume(spec, source)
+    found[spec.name] = ResolvedVolume(spec, source, images.get(mount.service))
+
+
+def check_images(model: ComposeVolumeModel, shipped: Collection[str]) -> list[str]:
+    """Problems for every service whose image is not one the release ships.
+
+    The installer never pulls an image: whatever a compose file runs must come out of the
+    release's own ``image*.tar.gz`` assets (``shipped`` holds their ``name:tag`` references).
+    """
+    allowed = set(shipped)
+    problems: list[str] = []
+    for service, image in sorted(model.images.items()):
+        if not image:
+            problems.append(
+                f"The service {service!r} has no image: (a build: is not allowed either)."
+            )
+        elif image not in allowed:
+            problems.append(
+                f"The service {service!r} uses the image {image!r}, which this release does "
+                f"not ship (shipped: {', '.join(sorted(allowed))}). The installer never "
+                "downloads images."
+            )
+    return problems
 
 
 def describe(volume: VolumeSpec) -> str:

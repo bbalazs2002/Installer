@@ -1,4 +1,4 @@
-"""Parsing and validation of ``deploy.json`` (schemaVersion 1). Pure logic, no I/O."""
+"""Parsing and validation of ``deploy.json`` (schemaVersion 1 and 2). Pure logic, no I/O."""
 
 from __future__ import annotations
 
@@ -15,11 +15,17 @@ from .validators import (
     is_db_identifier,
     is_env_name,
     is_relative_data_path,
+    is_service_name,
     is_volume_name,
 )
 
-SUPPORTED_SCHEMA_VERSION = 1
+SUPPORTED_SCHEMA_VERSION = 2
+DEFAULT_IMAGE_ASSET = "image.tar.gz"
+DEFAULT_MAIN_SERVICE = "app"
+SERVICE_HEALTH_MODES = ("docker", "none")
+_RESERVED_ASSETS = frozenset({"deploy.json", "SHA256SUMS"})
 DEFAULT_KEEP = 3
+MAX_IMAGES = 8
 URL_TEMPLATE_FIELDS = frozenset({"user", "password", "host", "port", "database"})
 _PLACEHOLDER_RE = re.compile(r"\{([^{}]*)\}")
 GROUPS = ("basic", "advanced")
@@ -28,7 +34,11 @@ BASE_PATH_ENV = "BASE_PATH"  # the variable the ``{basePath}`` placeholder of pr
 _ROOT_KEYS = {
     "schemaVersion", "name", "displayName", "image", "compose", "port", "health",
     "database", "migrations", "env", "proxy", "postInstall", "keep", "volumes",
+    "images", "services", "mainService",
 }  # fmt: skip
+_V2_ONLY_KEYS = ("images", "services", "mainService")
+_IMAGE_KEYS = {"name", "asset"}
+_SERVICE_KEYS = {"health", "timeoutSeconds", "optional"}
 _VOLUME_KEYS = {"name", "description", "mountPath", "kind", "hostPath", "backup"}
 VOLUME_KINDS = ("named", "bind")
 _ENV_KEYS = {
@@ -58,6 +68,28 @@ class EnvVar:
     min_length: int | None = None
     rotation_warning: str | None = None
     group: str = "basic"
+
+
+@dataclass(frozen=True)
+class ImageSpec:
+    """One image of the release: its name and the release asset that carries it."""
+
+    name: str
+    asset: str = DEFAULT_IMAGE_ASSET
+
+
+@dataclass(frozen=True)
+class ServiceSpec:
+    """What deploy.json says about one compose service (schemaVersion 2).
+
+    ``health`` is ``docker`` (the compose healthcheck), ``none``, or ``None`` for "decide from
+    the compose file": ``docker`` if the service has a healthcheck, else ``none``.
+    """
+
+    name: str
+    health: str | None = None
+    timeout_seconds: int | None = None
+    optional: bool = False
 
 
 @dataclass(frozen=True)
@@ -112,6 +144,10 @@ class Manifest:
     post_install: tuple[str, ...] = ()
     keep: int = DEFAULT_KEEP
     volumes: tuple[VolumeSpec, ...] = ()
+    # Every image of the release; ``image_name`` is the name of the first one.
+    images: tuple[ImageSpec, ...] = ()
+    main_service: str = DEFAULT_MAIN_SERVICE
+    services: tuple[ServiceSpec, ...] = ()
     # Non-fatal findings (e.g. unknown keys), already user-facing.
     warnings: tuple[str, ...] = field(default=(), compare=False)
 
@@ -125,6 +161,14 @@ class Manifest:
         if base_path is not None:
             text = text.replace("{basePath}", base_path)
         return text
+
+    def image_refs(self, tag: str) -> tuple[str, ...]:
+        """``name:tag`` of every image of the release."""
+        names = [i.name for i in self.images] or [self.image_name]
+        return tuple(f"{name}:{tag}" for name in names)
+
+    def service_by_name(self, name: str) -> ServiceSpec | None:
+        return next((s for s in self.services if s.name == name), None)
 
     def env_by_name(self, name: str) -> EnvVar | None:
         for item in self.env:
@@ -368,6 +412,100 @@ def _parse_volumes(reader: _Reader, root: dict[str, Any]) -> tuple[VolumeSpec, .
     return volumes
 
 
+def _parse_images(reader: _Reader, root: dict[str, Any], version: int) -> tuple[ImageSpec, ...]:
+    for key in _V2_ONLY_KEYS:
+        if version < 2 and key in root:
+            raise ManifestError(f"{key} needs schemaVersion 2 in deploy.json.")
+    single: str | None = None
+    if "image" in root:
+        image = reader.obj(root["image"], "image")
+        reader.known(image, {"name"}, "image")
+        single = reader.string(
+            reader.required(image, "name", "image"), "image.name", allow_empty=False
+        )
+        if not is_app_name(single):
+            raise ManifestError(f"Invalid image.name: {single!r}")
+    if version < 2:
+        if single is None:
+            raise ManifestError("Missing required field: image")
+        return (ImageSpec(single, DEFAULT_IMAGE_ASSET),)
+
+    raw = root.get("images")
+    if not isinstance(raw, list) or not raw:
+        raise ManifestError("images must be a non-empty list in a schemaVersion 2 deploy.json.")
+    if len(raw) > MAX_IMAGES:
+        raise ManifestError(f"A release can have at most {MAX_IMAGES} images.")
+    images: list[ImageSpec] = []
+    for i, item in enumerate(raw):
+        path = f"images[{i}]"
+        body = reader.obj(item, path)
+        reader.known(body, _IMAGE_KEYS, path)
+        name = reader.string(reader.required(body, "name", path), f"{path}.name", allow_empty=False)
+        if not is_app_name(name):
+            raise ManifestError(f"Invalid {path}.name: {name!r}")
+        asset = reader.string(
+            body.get("asset", DEFAULT_IMAGE_ASSET), f"{path}.asset", allow_empty=False
+        )
+        if not is_asset_name(asset) or not asset.endswith(".tar.gz"):
+            raise ManifestError(
+                f"Invalid {path}.asset (a plain file name ending in .tar.gz): {asset!r}"
+            )
+        if asset in _RESERVED_ASSETS:
+            raise ManifestError(f"{path}.asset cannot be {asset}.")
+        images.append(ImageSpec(name, asset))
+    names = [i.name for i in images]
+    assets = [i.asset for i in images]
+    if len(set(names)) != len(names):
+        raise ManifestError("Two images have the same name.")
+    if len(set(assets)) != len(assets):
+        raise ManifestError("Two images use the same asset.")
+    if single is not None and single != images[0].name:
+        raise ManifestError("image.name must be the name of the first entry of images.")
+    return tuple(images)
+
+
+def _parse_services(
+    reader: _Reader, root: dict[str, Any], version: int
+) -> tuple[str, tuple[ServiceSpec, ...]]:
+    main = reader.string(
+        root.get("mainService", DEFAULT_MAIN_SERVICE), "mainService", allow_empty=False
+    )
+    if not is_service_name(main):
+        raise ManifestError(f"Invalid mainService: {main!r}")
+    raw = root.get("services", {})
+    if not isinstance(raw, dict):
+        raise ManifestError("The services field must be an object.")
+    services: list[ServiceSpec] = []
+    for name, item in raw.items():
+        path = f"services.{name}"
+        if not is_service_name(name):
+            raise ManifestError(f"Invalid service name: {name!r}")
+        body = reader.obj(item, path)
+        reader.known(body, _SERVICE_KEYS, path)
+        health: str | None = None
+        if "health" in body:
+            health = reader.string(body["health"], f"{path}.health", allow_empty=False)
+            if health not in SERVICE_HEALTH_MODES:
+                raise ManifestError(
+                    f"{path}.health must be one of: {', '.join(SERVICE_HEALTH_MODES)}."
+                )
+        timeout = (
+            reader.integer(
+                body["timeoutSeconds"], f"{path}.timeoutSeconds", minimum=1, maximum=3600
+            )
+            if "timeoutSeconds" in body
+            else None
+        )
+        optional = reader.boolean(body.get("optional", False), f"{path}.optional")
+        if name == main and (optional or health is not None):
+            raise ManifestError(
+                f"{path}: the main service is checked through the top-level health field "
+                "and cannot be optional."
+            )
+        services.append(ServiceSpec(name, health, timeout, optional))
+    return main, tuple(services)
+
+
 def parse_manifest(data: Any) -> Manifest:
     """Validate a decoded ``deploy.json`` and return a :class:`Manifest`."""
     warnings: list[str] = []
@@ -390,13 +528,9 @@ def parse_manifest(data: Any) -> Manifest:
         )
     display_name = reader.string(root.get("displayName", name), "displayName") or name
 
-    image = reader.obj(reader.required(root, "image", ""), "image")
-    reader.known(image, {"name"}, "image")
-    image_name = reader.string(
-        reader.required(image, "name", "image"), "image.name", allow_empty=False
-    )
-    if not is_app_name(image_name):
-        raise ManifestError(f"Invalid image.name: {image_name!r}")
+    images = _parse_images(reader, root, version)
+    image_name = images[0].name
+    main_service, services = _parse_services(reader, root, version)
 
     compose = reader.obj(reader.required(root, "compose", ""), "compose")
     reader.known(compose, {"file", "projectName"}, "compose")
@@ -501,6 +635,9 @@ def parse_manifest(data: Any) -> Manifest:
         post_install=post_install,
         keep=keep,
         volumes=volumes,
+        images=images,
+        main_service=main_service,
+        services=services,
         warnings=tuple(warnings),
     )
 
