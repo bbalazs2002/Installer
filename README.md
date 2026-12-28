@@ -262,8 +262,10 @@ somebody had started by hand; since 0.5 it **owns** it:
   superuser, cannot create databases or roles, has at most 5 connections and a time limit per
   statement (`statement_timeout` 60 s, `lock_timeout` 10 s, `idle_in_transaction_session_timeout`
   5 min). It can list databases and tables and run SQL, because it is made a member of the roles
-  that own the application databases (`installer db setup` and every new application database do
-  that); roles with a special attribute are never granted. Its password is in
+  that own the application databases **and the tables in them** (`installer db setup` and every new
+  application database do that); roles with a special attribute (superuser, createdb, ...) are
+  never granted. Tables owned by such a role (or by the administrator) are opened for reading and
+  changing rows, now and for what that role creates later, but `ALTER TABLE` stays with the owner. Its password is in
   `database/viewer.password`, print it with `installer db viewer-password`. Like `compose.env`
   (the administrator password) and `.env.production`, that file is **plain text** protected only by
   its mode (600): whoever can read the installer's files can read it.

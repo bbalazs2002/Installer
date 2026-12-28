@@ -359,6 +359,41 @@ class ViewerLoginTests(PostgresDockerBase):
         code, out = self.as_viewer("SELECT tablename FROM pg_tables WHERE schemaname = 'public';")
         self.assertEqual(code, 0, out)
 
+    def test_tables_of_other_owners_can_be_read_and_changed(self) -> None:
+        self.client.run("CREATE ROLE old_owner LOGIN;")
+        self.client.run("CREATE ROLE plain_owner LOGIN;")
+        try:
+            sql = (
+                "CREATE TABLE by_admin (id int); INSERT INTO by_admin VALUES (1);"
+                "SET ROLE plain_owner; CREATE TABLE by_plain (id int);"
+            )
+            self.client.run("GRANT CREATE ON SCHEMA public TO plain_owner;", database=self.db)
+            self.client.run(sql, database=self.db)
+            code, out = self.as_viewer("SELECT * FROM by_admin;")
+            self.assertNotEqual(code, 0, "closed before the sync")
+            self.client.run("ALTER ROLE old_owner CREATEDB;")
+            self.client.run("ALTER TABLE by_admin OWNER TO old_owner;", database=self.db)
+            result = self.manager.sync_objects(self.client)
+            self.assertIn("old_owner", result.data_only)
+            self.assertIn("plain_owner", result.members)
+            for statement in (
+                "SELECT * FROM by_admin;",
+                "INSERT INTO by_admin VALUES (2);",
+                "UPDATE by_admin SET id = 3;",
+                "DELETE FROM by_admin;",
+                "ALTER TABLE by_plain ADD COLUMN c int;",
+                "DROP TABLE by_plain;",
+            ):
+                code, out = self.as_viewer(statement)
+                self.assertEqual(code, 0, f"{statement}: {out}")
+            code, out = self.as_viewer("ALTER TABLE by_admin ADD COLUMN c int;")
+            self.assertNotEqual(code, 0)  # structure changes stay with the owner
+            code, out = self.as_viewer("SET ROLE old_owner;")
+            self.assertNotEqual(code, 0)  # and the role with CREATEDB is out of reach
+        finally:
+            self.client.run("DROP OWNED BY plain_owner, old_owner;", database=self.db)
+            self.client.run("DROP ROLE plain_owner, old_owner;")
+
     def test_the_setup_works_when_postgres_is_closed_to_the_public(self) -> None:
         self.client.run("REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;")
         self.client.run("REVOKE CONNECT ON DATABASE postgres FROM dbviewer;")

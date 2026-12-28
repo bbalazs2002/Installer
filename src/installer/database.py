@@ -325,6 +325,12 @@ def _default_port_in_use(port: int) -> bool:
 
 
 @dataclass(frozen=True)
+class ObjectSync:
+    members: tuple[str, ...]  # plain roles that own objects: the viewer is a member of them
+    data_only: tuple[str, ...]  # special roles: data rights only, no ALTER/DROP
+
+
+@dataclass(frozen=True)
 class SetupResult:
     config: DatabaseConfig
     notes: tuple[str, ...]
@@ -689,6 +695,14 @@ class DatabaseManager:
         connect = self.grant_connect(client)
         if connect:
             notes.append("The viewer was allowed to connect to: " + ", ".join(connect) + ".")
+        objects = self.sync_objects(client)
+        if objects.data_only:
+            notes.append(
+                "Tables owned by "
+                + ", ".join(objects.data_only)
+                + " are open to the viewer for reading and changing rows, but not for ALTER "
+                "(that needs the owner, and these roles must not be usable by the viewer)."
+            )
         self.verify_viewer(client)  # only now: before the grants it may not be allowed in
         notes.append(f"Reachable from this server at 127.0.0.1:{config.port}.")
         notes.append(
@@ -785,6 +799,61 @@ class DatabaseManager:
             viewer = quote_ident(VIEWER_ROLE)
             client.run("\n".join(f"GRANT {quote_ident(o)} TO {viewer};" for o in owners))
         return owners
+
+    def sync_objects(self, client: PsqlClient) -> ObjectSync:
+        """Give the viewer the data of every table, whoever owns it.
+
+        The roles that own the databases are not always the roles that own the tables (a database
+        restored by the administrator, an older application with another role, ...), and then
+        ``SELECT`` fails with "permission denied for table". So in every database the owners of
+        the tables, views, sequences and schemas are looked at:
+
+        * a plain role: the viewer becomes a member (that includes ``ALTER`` and ``DROP``);
+        * a role with a special attribute (superuser, createdb, createrole, replication), which
+          the viewer must never be able to become: the viewer gets the data rights on the
+          schemas where that role owns something, now and for what that role creates later
+          (``ALTER TABLE`` stays with the owner).
+        """
+        viewer = quote_ident(VIEWER_ROLE)
+        members: set[str] = set()
+        data_only: set[str] = set()
+        databases = client.run(
+            "SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn ORDER BY 1;"
+        ).splitlines()
+        query = (
+            "SELECT DISTINCT r.rolname, (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb "
+            f"OR r.rolreplication), pg_has_role({quote_literal(VIEWER_ROLE)}, r.oid, 'MEMBER'), "
+            "n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "JOIN pg_roles r ON r.oid = c.relowner "
+            "WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f') AND n.nspname !~ '^pg_' "
+            f"AND n.nspname <> 'information_schema' AND r.rolname <> {quote_literal(VIEWER_ROLE)} "
+            "ORDER BY 1, 4;"
+        )
+        for database in (d for d in databases if d):
+            rows = [line.split("|") for line in client.run(query, database=database).splitlines()]
+            statements: list[str] = []
+            for owner, special, member, schema in (r for r in rows if len(r) == 4):
+                q_owner, q_schema = quote_ident(owner), quote_ident(schema)
+                if special != "t":
+                    if member != "t" and owner not in members:
+                        statements.append(f"GRANT {q_owner} TO {viewer};")
+                    members.add(owner)
+                    continue
+                data_only.add(owner)
+                statements += [
+                    f"GRANT USAGE ON SCHEMA {q_schema} TO {viewer};",
+                    f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {q_schema} "
+                    f"TO {viewer};",
+                    f"GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {q_schema} "
+                    f"TO {viewer};",
+                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {q_owner} IN SCHEMA {q_schema} "
+                    f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {viewer};",
+                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {q_owner} IN SCHEMA {q_schema} "
+                    f"GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {viewer};",
+                ]
+            if statements:
+                client.run("\n".join(statements), database=database)
+        return ObjectSync(tuple(sorted(members)), tuple(sorted(data_only)))
 
     def grant_connect(self, client: PsqlClient) -> list[str]:
         """Let the viewer connect to every database it cannot reach yet.

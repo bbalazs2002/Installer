@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.4
+
+- **`dbviewer` can read the tables of every owner.** "permission denied for table ..." appeared
+  where the tables belong to another role than the database (a database restored by the
+  administrator, an older application with its own role). `installer db setup` now looks at the
+  owners of the tables, views, sequences and schemas in every database: a plain role makes the
+  viewer a member (so `ALTER` and `DROP` work too); for a role with a special attribute
+  (superuser, createdb, ...) the viewer gets the data rights on its schemas, now and for new
+  objects, without ever being able to become that role.
+
 ## 0.5.3
 
 - **`installer db setup` no longer fails its own login test.** The test logged in as `dbviewer`

@@ -39,6 +39,8 @@ class FakeServer:
         self.viewer_exists = False
         self.owners = ["investment"]
         self.no_connect = ["investment", "postgres"]
+        self.databases = ["investment", "postgres"]
+        self.objects: dict[str, list[str]] = {}  # database -> "owner|special|member|schema"
         self.hba_present = False
         self.hba_scripts: list[ExecRecord] = []
         self.statements: list[str] = []
@@ -69,6 +71,13 @@ class FakeServer:
                 return ExecResult(0, b"3\n")
             if sql.startswith("SELECT 1 FROM pg_roles WHERE rolname = 'dbviewer'"):
                 return ExecResult(0, b"1\n" if self.viewer_exists else b"")
+            if sql.startswith(
+                "SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn ORDER BY 1"
+            ):
+                return ExecResult(0, ("\n".join(self.databases) + "\n").encode())
+            if "FROM pg_class c" in sql:
+                database = args[args.index("-d") + 1]
+                return ExecResult(0, ("\n".join(self.objects.get(database, [])) + "\n").encode())
             if "has_database_privilege" in sql and "LIMIT 1" in sql:
                 self.statements.append("VERIFY")
                 return ExecResult(0, b"postgres\n")
@@ -202,6 +211,21 @@ class TakeoverTests(DatabaseCase):
         self.assertIn('GRANT CONNECT ON DATABASE "investment" TO "dbviewer";', sql)
         self.assertIn('GRANT CONNECT ON DATABASE "postgres" TO "dbviewer";', sql)
         self.assertIn("allowed to connect to: investment, postgres", result.text())
+
+    def test_the_tables_of_other_owners_are_opened_too(self) -> None:
+        self.server.objects = {
+            "investment": ["investment|f|t|public"],
+            "games": ["gc_old|f|f|public", "postgres|t|f|public", "legacy|t|f|app"],
+        }
+        self.server.databases = ["games", "investment"]
+        result = self.manager(confirm="RECREATE").setup()
+        sql = "\n".join(self.server.statements)
+        self.assertIn('GRANT "gc_old" TO "dbviewer";', sql)
+        self.assertNotIn('GRANT "postgres" TO "dbviewer";', sql)
+        self.assertIn('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "public"', sql)
+        self.assertIn('ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public"', sql)
+        self.assertIn('ALTER DEFAULT PRIVILEGES FOR ROLE "legacy" IN SCHEMA "app"', sql)
+        self.assertIn("Tables owned by legacy, postgres are open", result.text())
 
     def test_only_plain_roles_are_granted(self) -> None:
         self.manager(confirm="RECREATE").setup()
