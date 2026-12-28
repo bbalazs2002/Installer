@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2
+
+- **`dbviewer` can connect to every database.** A database whose `CONNECT` privilege was revoked
+  from everybody, or that belongs to the administrator, answered "User does not have CONNECT
+  privilege". `installer db setup` now grants `CONNECT` on every database the viewer cannot reach
+  yet (only the catalog is visible there, the data stays with the owner), and every new
+  application database gets it too.
+
 ## 0.5.1
 
 - **The 0.1.x compatibility is gone.** Releases no longer carry `telepito.pyz`, the program does

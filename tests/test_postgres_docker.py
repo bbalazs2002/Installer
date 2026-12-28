@@ -357,6 +357,17 @@ class ViewerLoginTests(PostgresDockerBase):
         code, out = self.as_viewer("SELECT tablename FROM pg_tables WHERE schemaname = 'public';")
         self.assertEqual(code, 0, out)
 
+    def test_a_database_closed_to_the_public_is_opened_to_the_viewer(self) -> None:
+        self.client.run(f"REVOKE CONNECT ON DATABASE {self.db} FROM PUBLIC;")
+        self.client.run(f"REVOKE CONNECT ON DATABASE {self.db} FROM dbviewer;")
+        self.client.run(f"REVOKE {self.user} FROM dbviewer;")  # not even through the owner
+        code, out = self.as_viewer("SELECT 1;")
+        self.assertNotEqual(code, 0)
+        self.assertIn("CONNECT", out)
+        self.assertEqual(self.manager.grant_connect(self.client), [self.db])
+        code, out = self.as_viewer("SELECT 1;")
+        self.assertEqual(code, 0, out)
+
     def test_the_viewer_can_work_on_the_tables_of_an_application(self) -> None:
         for sql in (
             "CREATE TABLE notes (id int, body text);",

@@ -509,7 +509,10 @@ class PostgresOps(DatabaseOps):
                 raise
         client.run(f"GRANT ALL ON SCHEMA public TO {q_user};", database=database)
         if client.role_exists(VIEWER_ROLE):  # the viewer may work on every application database
-            client.run(f"GRANT {q_user} TO {quote_ident(VIEWER_ROLE)};")
+            q_viewer = quote_ident(VIEWER_ROLE)
+            client.run(
+                f"GRANT {q_user} TO {q_viewer};\nGRANT CONNECT ON DATABASE {q_db} TO {q_viewer};"
+            )
 
     def _save_password(self, installation: str, password: str) -> None:
         if self._vault_provider is None:

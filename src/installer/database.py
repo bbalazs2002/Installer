@@ -686,6 +686,9 @@ class DatabaseManager:
         granted = self.sync_grants(client)
         if granted:
             notes.append("The viewer was given access to: " + ", ".join(granted) + ".")
+        connect = self.grant_connect(client)
+        if connect:
+            notes.append("The viewer was allowed to connect to: " + ", ".join(connect) + ".")
         notes.append(f"Reachable from this server at 127.0.0.1:{config.port}.")
         notes.append(
             f"Outside login: user {VIEWER_ROLE}; the password is in {self.viewer_file} "
@@ -763,6 +766,27 @@ class DatabaseManager:
             viewer = quote_ident(VIEWER_ROLE)
             client.run("\n".join(f"GRANT {quote_ident(o)} TO {viewer};" for o in owners))
         return owners
+
+    def grant_connect(self, client: PsqlClient) -> list[str]:
+        """Let the viewer connect to every database it cannot reach yet.
+
+        A database whose ``CONNECT`` was revoked from everybody (``REVOKE CONNECT ... FROM
+        PUBLIC``), or whose owner is not a role the viewer may join (the administrator's own
+        databases), would answer "User does not have CONNECT privilege". Connecting only shows
+        the catalog (database and table lists); the data stays with the owner's roles.
+        """
+        sql = (
+            "SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn "
+            f"AND NOT has_database_privilege({quote_literal(VIEWER_ROLE)}, oid, 'CONNECT') "
+            "ORDER BY 1;"
+        )
+        names = [line for line in client.run(sql).splitlines() if line]
+        if names:
+            viewer = quote_ident(VIEWER_ROLE)
+            client.run(
+                "\n".join(f"GRANT CONNECT ON DATABASE {quote_ident(n)} TO {viewer};" for n in names)
+            )
+        return names
 
     def _read_viewer_password(self) -> str | None:
         try:

@@ -38,6 +38,7 @@ class FakeServer:
     def __init__(self) -> None:
         self.viewer_exists = False
         self.owners = ["investment"]
+        self.no_connect = ["investment", "postgres"]
         self.hba_present = False
         self.hba_scripts: list[ExecRecord] = []
         self.statements: list[str] = []
@@ -68,6 +69,8 @@ class FakeServer:
                 return ExecResult(0, b"3\n")
             if sql.startswith("SELECT 1 FROM pg_roles WHERE rolname = 'dbviewer'"):
                 return ExecResult(0, b"1\n" if self.viewer_exists else b"")
+            if "has_database_privilege" in sql:
+                return ExecResult(0, ("\n".join(self.no_connect) + "\n").encode())
             if "pg_has_role" in sql and "DISTINCT" in sql:
                 return ExecResult(0, ("\n".join(self.owners) + "\n").encode())
             if sql.startswith("DO $$"):
@@ -183,6 +186,13 @@ class TakeoverTests(DatabaseCase):
         self.assertIn("SET statement_timeout = '60s'", sql)
         self.assertIn('GRANT "investment" TO "dbviewer";', sql)
         self.assertNotIn("SUPERUSER;", sql.replace("NOSUPERUSER", ""))
+
+    def test_the_viewer_may_connect_to_every_database(self) -> None:
+        result = self.manager(confirm="RECREATE").setup()
+        sql = "\n".join(self.server.statements)
+        self.assertIn('GRANT CONNECT ON DATABASE "investment" TO "dbviewer";', sql)
+        self.assertIn('GRANT CONNECT ON DATABASE "postgres" TO "dbviewer";', sql)
+        self.assertIn("allowed to connect to: investment, postgres", result.text())
 
     def test_only_plain_roles_are_granted(self) -> None:
         self.manager(confirm="RECREATE").setup()
