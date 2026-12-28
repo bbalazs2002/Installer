@@ -59,11 +59,10 @@ from .flows_misc import pending_updates
 from .github import GitHub
 from .github_http import HttpGitHub
 from .health import HealthChecker, http_health
-from .identity import LEGACY_PYZ_NAME, program_name
+from .identity import PROGRAM
 from .logging_ import Logger, Redactor
 from .paths import Paths, default_paths
 from .postgres_headless import DatabaseChoices, HeadlessPostgresOps
-from .selfupdate import migrate_legacy_name, running_pyz
 from .tokenstore import TokenStore
 from .ui.base import Ui, UiBack
 from .ui.batch import BatchUi
@@ -72,9 +71,7 @@ from .versions import Version, VersionError
 
 
 def build_parser() -> argparse.ArgumentParser:
-    # The name comes from the file being run, see installer.identity: installers of the 0.1.x
-    # generation test a downloaded update by requiring "telepito <version>" from it.
-    name = program_name(running_pyz())
+    name = PROGRAM
     parser = argparse.ArgumentParser(
         prog=name,
         description="Installer for GitHub releases (Docker). Without arguments the menu starts.",
@@ -269,13 +266,12 @@ def main(
             ui=ui or BatchUi(),
             log=log,
             docker=docker or SubprocessDocker(redactor=redactor),
-            tokens=TokenStore(paths.token_file, paths.legacy_token_file),
+            tokens=TokenStore(paths.token_file),
             github_factory=github_factory,
             health=health,
         )
         if interactive:
             _require_state_dir(paths)
-            _migrate_legacy_pyz(ctx)
             return run_menu(ctx, updates_hint=lambda: pending_updates(ctx))
         if args.command == "status":
             return _status(ctx, as_json=args.json)
@@ -304,21 +300,6 @@ def main(
         print("\nInterrupted.", file=sys.stderr)
         return EXIT_USER_ABORT
     return EXIT_ERROR
-
-
-def _migrate_legacy_pyz(ctx: Context) -> None:
-    """A copy still called ``telepito.pyz`` renames itself to ``installer.pyz`` (once)."""
-    pyz = running_pyz()
-    if pyz is None or pyz.name != LEGACY_PYZ_NAME:
-        return
-    moved = migrate_legacy_name(pyz, ctx.log)
-    if moved != pyz:
-        ctx.pyz_path = running_pyz() or moved
-        ctx.ui.message(
-            f"The installer file was renamed to {moved.name}.\n"
-            f"{pyz.name} is now a link to it, so existing shortcuts keep working.",
-            title="Renamed",
-        )
 
 
 def _terminal_ui() -> Ui:

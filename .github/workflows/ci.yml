@@ -50,6 +50,3 @@ jobs:
         run: |
           python scripts/build_pyz.py dist/installer.pyz
           python dist/installer.pyz --version
-          # the same archive under the 0.1.x name must still answer as "telepito <version>"
-          mkdir compat && cp dist/installer.pyz compat/telepito.pyz
-          python compat/telepito.pyz --version | grep -E '^telepito [0-9]'

@@ -6,9 +6,6 @@ file once (``--version``) to make sure it works on this Python and is the versio
 be, keeps the old file as ``installer.pyz.previous``, and only then replaces the running file
 atomically. A failed step at any point leaves the installed file untouched.
 
-Releases also carry the same archive as ``telepito.pyz`` for installers of the 0.1.x generation
-(see :mod:`installer.identity`); a copy running from a file with that name renames itself to
-``installer.pyz`` on first start (:func:`migrate_legacy_name`).
 """
 
 from __future__ import annotations
@@ -26,7 +23,7 @@ from . import __version__
 from .errors import InstallerError
 from .fsutil import atomic_write_bytes
 from .github import GitHub, Release
-from .identity import LEGACY_PYZ_NAME, PROGRAM, PYZ_NAME
+from .identity import PROGRAM, PYZ_NAME
 from .installer import ReleaseError, parse_sums, verify_file
 from .logging_ import Logger
 from .versions import Version
@@ -144,46 +141,11 @@ def _smoke_test(candidate: Path, expected: Version) -> None:
         )
 
 
-def migrate_legacy_name(pyz: Path, log: Logger) -> Path:
-    """Rename a file still called ``telepito.pyz`` to ``installer.pyz``.
-
-    ``telepito.pyz`` is left behind as a symlink to the new name, so shortcuts that point at the
-    old name keep working. Nothing is overwritten and any failure leaves everything as it was.
-    Returns the (possibly new) path of the running file.
-    """
-    if pyz.name != LEGACY_PYZ_NAME:
-        return pyz
-    target = pyz.with_name(PYZ_NAME)
-    if target.exists() or target.is_symlink():
-        return pyz
-    try:
-        os.replace(pyz, target)
-    except OSError as exc:
-        log.warning(f"Renaming {pyz.name} to {PYZ_NAME} failed: {exc}")
-        return pyz
-    try:
-        os.symlink(PYZ_NAME, pyz)  # relative link, valid wherever the directory is moved to
-    except OSError as exc:
-        os.replace(target, pyz)  # without the link the old name would vanish: undo the rename
-        log.warning(f"Creating the {pyz.name} link failed, the rename was undone: {exc}")
-        return pyz
-    old_previous = pyz.with_name(pyz.name + PREVIOUS_SUFFIX)
-    new_previous = target.with_name(target.name + PREVIOUS_SUFFIX)
-    if old_previous.is_file() and not new_previous.exists():
-        try:
-            os.replace(old_previous, new_previous)
-        except OSError:
-            pass  # cosmetic only
-    log.info(f"Renamed {pyz.name} to {PYZ_NAME} ({pyz.name} is now a link to it).")
-    return target
-
-
 __all__ = [
     "SELF_REPO",
     "SelfUpdateError",
     "SelfUpdateResult",
     "apply_update",
     "find_update",
-    "migrate_legacy_name",
     "running_pyz",
 ]

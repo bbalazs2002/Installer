@@ -6,10 +6,6 @@ happens on GitHub; only the few files needed to run the application reach the se
 code, no build). The installer itself is a single file (`installer.pyz`) that uses only the Python
 standard library and tools the server already has (`whiptail`, `openssl`, `docker`).
 
-Up to 0.1.x the program was called `telepito`. Since 0.2.0 everything is called `installer`;
-the first start of a `telepito.pyz` renames it to `installer.pyz` and leaves a `telepito.pyz`
-link behind (see [Upgrading from 0.1.x](#upgrading-from-01x)).
-
 ## What it does
 
 - **Install and update** from a chosen release: download, SHA-256 verification, review of the
@@ -123,9 +119,8 @@ Then *Install / update*: repository, release, target directory, port, plan, conf
 
 To keep the installer's files somewhere else than next to `installer.pyz`, use `--state-dir
 <dir>` or the `INSTALLER_STATE_DIR` environment variable; the token file can be moved with
-`--token-file <file>` or `INSTALLER_TOKEN_FILE`. (The 0.1.x names `TELEPITO_STATE_DIR` and
-`TELEPITO_TOKEN_FILE` still work.) A token saved by 0.1.x in `~/.config/telepito/token` is still
-read when `~/.config/installer/token` does not exist.
+`--token-file <file>` or `INSTALLER_TOKEN_FILE`.
+
 
 ## Usage
 
@@ -364,19 +359,5 @@ python scripts/build_pyz.py                    # dist/installer.pyz
 1. Change `__version__` in `src/installer/__init__.py`, update `CHANGELOG.md`, commit.
 2. `git tag vX.Y.Z && git push origin vX.Y.Z`.
 3. `release.yml` runs the whole CI, checks that the tag matches the version, builds
-   `installer.pyz` and creates the release with three assets: `installer.pyz`, `telepito.pyz`
-   (the identical archive under the 0.1.x name, see below) and `SHA256SUMS` (both sums).
+   `installer.pyz` and creates the release with two assets: `installer.pyz` and `SHA256SUMS`.
    Tags ending in `-rc.1` and the like are pre-releases; the self-update does not offer them.
-
-## Upgrading from 0.1.x
-
-Installers of the 0.1.x generation update themselves by downloading the asset `telepito.pyz` and
-requiring `telepito <version>` as the answer of `--version`. To let them reach a release that is
-called `installer`, every release carries the **same archive under both names**, and the program
-reports the name of the *file it runs from*: `installer <version>` normally, `telepito <version>`
-only when that file is still called `telepito.pyz` (which is how a 0.1.x updater tests the
-download). After such an update the first interactive start renames `telepito.pyz` to
-`installer.pyz` (also `telepito.pyz.previous` → `installer.pyz.previous`) and leaves `telepito.pyz`
-as a symlink, so shortcuts keep working. Nothing is overwritten, and a failing rename is undone.
-
-The `telepito.pyz` asset can be dropped from `release.yml` once no 0.1.x installer is left.

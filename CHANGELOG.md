@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1
+
+- **The 0.1.x compatibility is gone.** Releases no longer carry `telepito.pyz`, the program does
+  not answer as `telepito` or rename itself any more, the `TELEPITO_STATE_DIR` and
+  `TELEPITO_TOKEN_FILE` variables and the token location `~/.config/telepito/token` are no longer
+  read. An installation that is still on 0.1.x has to be updated by replacing `installer.pyz`
+  by hand (download it from the 0.2.0 or any later release). Vaults written by 0.1.x still open.
+
 ## 0.5.0
 
 - **The installer owns the shared Postgres container** (`installer db ...`, menu *Database*):

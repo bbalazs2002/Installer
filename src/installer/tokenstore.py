@@ -17,13 +17,10 @@ _DIR_MODE = 0o700
 
 
 class TokenStore:
-    """Reads and writes the token. ``legacy`` is an older location that is still *read* when the
-    current file does not exist (a token saved by an earlier version keeps working); new tokens
-    are always written to ``path``."""
+    """Reads and writes the GitHub token file."""
 
-    def __init__(self, path: Path, legacy: Path | None = None) -> None:
+    def __init__(self, path: Path) -> None:
         self._path = path
-        self._legacy = legacy
 
     @property
     def path(self) -> Path:
@@ -31,17 +28,13 @@ class TokenStore:
 
     def load(self) -> str | None:
         """The stored token, or ``None`` if there is none (or the file is empty)."""
-        for candidate in (self._path, self._legacy):
-            if candidate is None:
-                continue
-            try:
-                token = candidate.read_text(encoding="utf-8").strip()
-            except FileNotFoundError:
-                continue
-            except (OSError, UnicodeDecodeError) as exc:
-                raise InstallerError(f"The token file cannot be read: {exc}") from exc
-            return token or None
-        return None
+        try:
+            token = self._path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeDecodeError) as exc:
+            raise InstallerError(f"The token file cannot be read: {exc}") from exc
+        return token or None
 
     def save(self, token: str) -> None:
         token = token.strip()
@@ -51,10 +44,7 @@ class TokenStore:
         atomic_write_text(self._path, token + "\n", TOKEN_MODE)
 
     def delete(self) -> None:
-        for candidate in (self._path, self._legacy):
-            if candidate is None:
-                continue
-            try:
-                os.unlink(candidate)
-            except FileNotFoundError:
-                pass
+        try:
+            os.unlink(self._path)
+        except FileNotFoundError:
+            pass
