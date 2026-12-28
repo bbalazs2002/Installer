@@ -15,7 +15,7 @@
   `start`, `restart`, `stop`, `viewer-password`. A container that already runs is taken over by
   recreating it with the same data, after a full `pg_dumpall` and a typed `RECREATE`; the old
   container is kept, stopped, and started again if the new one fails.
-- **Localhost access.** The server is published on `127.0.0.1:<port>` (first free port from 15432).
+- **Localhost access.** The server is published on `127.0.0.1:<port>` (first free port from 15432 to 15499; `--port` accepts any free port from 1024).
 - **A restricted login, `dbviewer`**, for tools outside Docker: it lists databases and tables and
   runs SQL on the application databases (it is a member of their owner roles), cannot create
   databases or roles, has a connection limit and statement/lock/idle timeouts. The administrator

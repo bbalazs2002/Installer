@@ -255,7 +255,7 @@ somebody had started by hand; since 0.5 it **owns** it:
   `shared-infra`); the image must be on the server, or `--pull-image` downloads it (the only image
   the installer ever pulls).
 - **Localhost.** The server is published on `127.0.0.1:<port>` only (the first free port from
-  15432, or `--port`). Reaching it from another machine needs an SSH tunnel.
+  15432 up to 15499, or `--port`, which may be any free port from 1024 to 65535). Reaching it from another machine needs an SSH tunnel.
 - **The outside login.** Tools outside Docker log in as **`dbviewer`**, never as the
   administrator: `pg_hba.conf` rejects the administrator over the network (`docker exec` through
   the local socket keeps working), and allows `dbviewer` with `scram-sha-256`. `dbviewer` is not a
