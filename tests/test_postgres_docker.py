@@ -317,6 +317,8 @@ class ViewerLoginTests(PostgresDockerBase):
         self.manager._apply_hba(self.client, self.config)
         self.manager._ensure_viewer(self.client, self.config)
         self.manager.sync_grants(self.client)
+        self.manager.grant_connect(self.client)
+        self.manager.verify_viewer(self.client)
         self.password = (self.dir / "database" / "viewer.password").read_text().strip()
 
     def tearDown(self) -> None:
@@ -356,6 +358,15 @@ class ViewerLoginTests(PostgresDockerBase):
         self.assertIn(self.db, out)
         code, out = self.as_viewer("SELECT tablename FROM pg_tables WHERE schemaname = 'public';")
         self.assertEqual(code, 0, out)
+
+    def test_the_setup_works_when_postgres_is_closed_to_the_public(self) -> None:
+        self.client.run("REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;")
+        self.client.run("REVOKE CONNECT ON DATABASE postgres FROM dbviewer;")
+        try:
+            self.manager.grant_connect(self.client)
+            self.manager.verify_viewer(self.client)
+        finally:
+            self.client.run("GRANT CONNECT ON DATABASE postgres TO PUBLIC;")
 
     def test_a_database_closed_to_the_public_is_opened_to_the_viewer(self) -> None:
         self.client.run(f"REVOKE CONNECT ON DATABASE {self.db} FROM PUBLIC;")

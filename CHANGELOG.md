@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.3
+
+- **`installer db setup` no longer fails its own login test.** The test logged in as `dbviewer`
+  to the database `postgres` *before* the `CONNECT` grants were given, so a server where that
+  database is closed to the public stopped with "User does not have CONNECT privilege". The grants
+  come first now, and the test uses the `postgres` database or, if the viewer may not enter it,
+  any database it may enter.
+
 ## 0.5.2
 
 - **`dbviewer` can connect to every database.** A database whose `CONNECT` privilege was revoked

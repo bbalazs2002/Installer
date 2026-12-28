@@ -689,6 +689,7 @@ class DatabaseManager:
         connect = self.grant_connect(client)
         if connect:
             notes.append("The viewer was allowed to connect to: " + ", ".join(connect) + ".")
+        self.verify_viewer(client)  # only now: before the grants it may not be allowed in
         notes.append(f"Reachable from this server at 127.0.0.1:{config.port}.")
         notes.append(
             f"Outside login: user {VIEWER_ROLE}; the password is in {self.viewer_file} "
@@ -745,8 +746,26 @@ class DatabaseManager:
             for name, value in VIEWER_LIMITS
         ]
         client.run("\n".join(statements))
-        client.check_login("127.0.0.1", "postgres", VIEWER_ROLE, password)
         return not existed
+
+    def verify_viewer(self, client: PsqlClient) -> None:
+        """Log in as the viewer over TCP on the loopback address (``pg_hba`` and SCRAM apply)."""
+        password = self._read_viewer_password()
+        if password is None:
+            raise DatabaseError("There is no viewer password to test.")
+        # the ``postgres`` database if the viewer may enter it, else any database it may enter
+        sql = (
+            "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate "
+            f"AND has_database_privilege({quote_literal(VIEWER_ROLE)}, oid, 'CONNECT') "
+            "ORDER BY (datname = 'postgres') DESC, datname LIMIT 1;"
+        )
+        database = client.run(sql)
+        if not database:
+            raise DatabaseError(
+                f"The viewer {VIEWER_ROLE} has no database it may connect to; "
+                "run 'installer db setup' again."
+            )
+        client.check_login("127.0.0.1", database, VIEWER_ROLE, password)
 
     def sync_grants(self, client: PsqlClient) -> list[str]:
         """Make the viewer a member of every plain role that owns a database.
@@ -805,6 +824,7 @@ class DatabaseManager:
             self._store_viewer_password(generate_secret(PASSWORD_BYTES))
             client = PsqlClient(self._docker, config.container, config.admin_user)
             self._ensure_viewer(client, config)
+            self.verify_viewer(client)
         password = self._read_viewer_password()
         if password is None:
             raise DatabaseError("There is no viewer password yet: run 'installer db setup'.")

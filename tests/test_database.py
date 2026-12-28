@@ -69,6 +69,9 @@ class FakeServer:
                 return ExecResult(0, b"3\n")
             if sql.startswith("SELECT 1 FROM pg_roles WHERE rolname = 'dbviewer'"):
                 return ExecResult(0, b"1\n" if self.viewer_exists else b"")
+            if "has_database_privilege" in sql and "LIMIT 1" in sql:
+                self.statements.append("VERIFY")
+                return ExecResult(0, b"postgres\n")
             if "has_database_privilege" in sql:
                 return ExecResult(0, ("\n".join(self.no_connect) + "\n").encode())
             if "pg_has_role" in sql and "DISTINCT" in sql:
@@ -186,6 +189,12 @@ class TakeoverTests(DatabaseCase):
         self.assertIn("SET statement_timeout = '60s'", sql)
         self.assertIn('GRANT "investment" TO "dbviewer";', sql)
         self.assertNotIn("SUPERUSER;", sql.replace("NOSUPERUSER", ""))
+
+    def test_the_login_is_tested_only_after_the_grants(self) -> None:
+        self.manager(confirm="RECREATE").setup()
+        order = self.server.statements
+        grant = max(i for i, s in enumerate(order) if s.startswith("GRANT CONNECT"))
+        self.assertGreater(order.index("VERIFY"), grant)
 
     def test_the_viewer_may_connect_to_every_database(self) -> None:
         result = self.manager(confirm="RECREATE").setup()
