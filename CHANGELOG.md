@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.5.0)
+## 0.5.0
 
 - **The installer owns the shared Postgres container** (`installer db ...`, menu *Database*):
   `status` (state, version, port, databases with sizes, connections, the outside login), `setup`,
