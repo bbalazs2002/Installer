@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import __version__
 from .channel import Channel
+from .database import DatabaseManager
 from .docker import Docker
 from .envconfig import EnvConfigurator
 from .errors import InstallerError, PrerequisiteError, UserAbort
@@ -110,6 +111,21 @@ class Context:
             vault_provider=self.vault,
             clock=self.clock,
             channel=self.active_channel(),
+        )
+
+    def database_manager(self) -> DatabaseManager:
+        overrides: dict[str, object] = {}
+        if self.port_in_use is not None:
+            overrides["port_in_use"] = self.port_in_use
+        return DatabaseManager(
+            self.docker,
+            self.active_channel(),
+            self.log,
+            self.paths.database_dir,
+            clock=self.clock,
+            sleep=self.sleep,
+            monotonic=self.monotonic,
+            **overrides,  # type: ignore[arg-type]
         )
 
     def installer(self) -> Installer:
@@ -208,6 +224,7 @@ _MAIN_ITEMS = [
     ("backups", "Backups (database and volumes: back up, restore, delete old)"),
     ("status", "Status"),
     ("services", "Services (stop / start optional ones)"),
+    ("database", "Database (shared Postgres container)"),
     ("logs", "Logs"),
     ("settings", "Settings (GitHub token, known repositories)"),
     ("selfupdate", "Update the installer"),
@@ -218,6 +235,7 @@ _MAIN_ITEMS = [
 def run_menu(ctx: Context, *, updates_hint: Callable[[], int] | None = None) -> int:
     """The interactive main menu. Returns when the user quits (or presses Esc)."""
     from .flows_data import backup_menu
+    from .flows_database import database_menu
     from .flows_env import secrets_menu
     from .flows_install import install_flow
     from .flows_misc import (
@@ -238,6 +256,7 @@ def run_menu(ctx: Context, *, updates_hint: Callable[[], int] | None = None) -> 
         "backups": backup_menu,
         "status": status_screen,
         "services": services_screen,
+        "database": database_menu,
         "logs": logs_screen,
         "settings": settings_menu,
         "selfupdate": selfupdate_screen,

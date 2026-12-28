@@ -81,7 +81,9 @@ class AppTestCase(unittest.TestCase):
         self.clock_value += seconds
 
     def app_follows_compose(self, project: str, compose: Path, env: Path) -> None:
-        self.reported_version = read_env(env)["APP_VERSION"]
+        version = read_env(env).get("APP_VERSION")
+        if version is not None:  # the database project has no application version
+            self.reported_version = version
 
     # helpers -------------------------------------------------------------------------
 

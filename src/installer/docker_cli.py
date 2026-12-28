@@ -21,6 +21,7 @@ from .docker import (
     DockerInfo,
     ExecResult,
     HelperMount,
+    MountInfo,
     ServiceState,
 )
 from .logging_ import Redactor
@@ -158,6 +159,21 @@ class SubprocessDocker(Docker):
             self._run(["load", "-i", str(archive)], timeout=LOAD_TIMEOUT), "Loading the image"
         )
         return _LOADED_RE.findall(result.stdout.decode("utf-8", errors="replace"))
+
+    def pull_image(self, reference: str) -> None:
+        self._check(self._run(["pull", reference], timeout=LOAD_TIMEOUT), "Pulling the image")
+
+    def stop_container(self, name: str) -> None:
+        self._check(self._run(["stop", name], timeout=300), "Stopping the container")
+
+    def start_container(self, name: str) -> None:
+        self._check(self._run(["start", name], timeout=300), "Starting the container")
+
+    def rename_container(self, name: str, new_name: str) -> None:
+        self._check(self._run(["rename", name, new_name]), "Renaming the container")
+
+    def remove_container(self, name: str) -> None:
+        self._check(self._run(["rm", name]), "Removing the container")
 
     def remove_image(self, reference: str) -> None:
         self._check(self._run(["image", "rm", reference]), "Removing the image")
@@ -348,10 +364,32 @@ def _parse_inspect(item: dict[str, Any]) -> ContainerInfo:
     settings = item.get("NetworkSettings") or {}
     for name, details in (settings.get("Networks") or {}).items():
         networks[name] = tuple((details or {}).get("Aliases") or ())
+    mounts = tuple(
+        MountInfo(
+            "volume" if m.get("Type") == "volume" else "bind",
+            str((m.get("Name") if m.get("Type") == "volume" else m.get("Source")) or ""),
+            str(m.get("Destination") or ""),
+            not m.get("RW", True),
+        )
+        for m in item.get("Mounts") or []
+        if m.get("Type") in ("volume", "bind")
+    )
+    published: list[str] = []
+    for port, bindings in (settings.get("Ports") or {}).items():
+        for binding in bindings or []:
+            host = binding.get("HostIp") or "0.0.0.0"
+            published.append(f"{host}:{binding.get('HostPort')}->{port}")
+    state = item.get("State") or {}
+    health = (state.get("Health") or {}).get("Status") or ""
     return ContainerInfo(
         name=str(item.get("Name", "")).lstrip("/"),
         image=str(config.get("Image", "")),
         env=env,
         exposed_ports=tuple((config.get("ExposedPorts") or {}).keys()),
         networks=networks,
+        mounts=mounts,
+        published_ports=tuple(published),
+        command=tuple(str(c) for c in config.get("Cmd") or ()),
+        state=str(state.get("Status") or "running"),
+        health=str(health),
     )

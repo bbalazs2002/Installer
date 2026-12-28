@@ -25,6 +25,12 @@ from .commands.backups import (
     run_restore,
     select_parts,
 )
+from .commands.database import (
+    run_db_control,
+    run_db_setup,
+    run_db_status,
+    run_db_viewer_password,
+)
 from .commands.env import run_env_list, run_env_set, run_restart
 from .commands.install import run_install
 from .commands.plan import run_plan
@@ -183,6 +189,25 @@ def build_parser() -> argparse.ArgumentParser:
     service.add_argument("service", help="the compose service")
     service.add_argument("action", choices=SERVICE_ACTIONS)
     service.add_argument("--json", action="store_true", help="machine-readable output (status)")
+
+    db = sub.add_parser("db", help="the shared database container")
+    db_sub = db.add_subparsers(dest="db_command", metavar="action", required=True)
+    db_status = db_sub.add_parser("status", help="state of the container (read-only)")
+    db_status.add_argument("--json", action="store_true", help="machine-readable output")
+    db_setup = db_sub.add_parser(
+        "setup", help="take over or create the container, publish it on localhost"
+    )
+    db_setup.add_argument("--port", type=int, help="the localhost port (default: first free)")
+    db_setup.add_argument("--image", help="image for a new container (when none runs)")
+    db_setup.add_argument("--pull-image", action="store_true", help="download the image if needed")
+    db_setup.add_argument("--container", help="which Postgres container to take over")
+    db_setup.add_argument("--confirm", metavar="RECREATE", help="the typed confirmation")
+    for name in ("start", "restart", "stop"):
+        item = db_sub.add_parser(name, help=f"{name} the database container")
+        if name == "stop":
+            item.add_argument("--confirm", metavar="STOP", help="the typed confirmation")
+    db_pw = db_sub.add_parser("viewer-password", help="print the outside login's password")
+    db_pw.add_argument("--rotate", action="store_true", help="generate a new one first")
 
     cleanup = sub.add_parser(
         "cleanup", help="list (or with --delete remove) backups older than a year"
@@ -520,6 +545,33 @@ def _service(ctx: Context, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _db(ctx: Context, args: argparse.Namespace) -> int:
+    command = args.db_command
+    if command == "status":
+        status = run_db_status(ctx)
+        if args.json:
+            _dump(status.to_json())
+        else:
+            print(status.text())
+        return EXIT_OK
+    if command == "setup":
+        result = run_db_setup(
+            ctx,
+            port=args.port,
+            image=args.image,
+            pull_image=args.pull_image,
+            container=args.container,
+        )
+        print(result.text())
+        return EXIT_OK
+    if command == "viewer-password":
+        print(run_db_viewer_password(ctx, rotate=args.rotate))
+        return EXIT_OK
+    run_db_control(ctx, command)
+    print(f"Done: {command}.")
+    return EXIT_OK
+
+
 def _rollback(ctx: Context, args: argparse.Namespace) -> int:
     result = run_rollback(ctx, _app_path(ctx, args.app), args.version)
     print(f"{args.app}: version {result.version} is running.")
@@ -534,6 +586,7 @@ _DATA_COMMANDS: dict[str, Callable[[Context, argparse.Namespace], int]] = {
     "install": _install,
     "self-update": _self_update,
     "env": _env,
+    "db": _db,
     "service": _service,
     "update": _update,
     "rollback": _rollback,

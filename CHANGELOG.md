@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased (0.5.0)
+
+- **The installer owns the shared Postgres container** (`installer db ...`, menu *Database*):
+  `status` (state, version, port, databases with sizes, connections, the outside login), `setup`,
+  `start`, `restart`, `stop`, `viewer-password`. A container that already runs is taken over by
+  recreating it with the same data, after a full `pg_dumpall` and a typed `RECREATE`; the old
+  container is kept, stopped, and started again if the new one fails.
+- **Localhost access.** The server is published on `127.0.0.1:<port>` (first free port from 15432).
+- **A restricted login, `dbviewer`**, for tools outside Docker: it lists databases and tables and
+  runs SQL on the application databases (it is a member of their owner roles), cannot create
+  databases or roles, has a connection limit and statement/lock/idle timeouts. The administrator
+  is refused over the network by `pg_hba.conf`.
+- The Docker layer gained container operations (stop, start, rename, remove, pull) and a richer
+  `inspect` (mounts, published ports, command, state, health).
+
 ## 0.4.0
 
 - **Releases with several services and images** (`deploy.json` `schemaVersion: 2`): `images[]`

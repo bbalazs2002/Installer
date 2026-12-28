@@ -47,6 +47,10 @@ class Paths:
         return self.state_dir / "logs"
 
     @property
+    def database_dir(self) -> Path:
+        return self.state_dir / "database"
+
+    @property
     def tmp_dir(self) -> Path:
         return self.state_dir / "tmp"
 

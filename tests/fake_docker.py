@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import tarfile
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -89,7 +89,7 @@ class FakeDocker(Docker):
 
     def list_running_containers(self) -> list[ContainerInfo]:
         self._record("list_running_containers")
-        return list(self.containers.values())
+        return [c for c in self.containers.values() if c.state == "running"]
 
     def inspect_container(self, name: str) -> ContainerInfo:
         self._record("inspect_container", name)
@@ -105,6 +105,35 @@ class FakeDocker(Docker):
         self._record("load_image", archive)
         self.images.update(self.archive_images)
         return list(self.archive_images)
+
+    def pull_image(self, reference: str) -> None:
+        self._record("pull_image", reference)
+        self.images.add(reference)
+
+    def stop_container(self, name: str) -> None:
+        self._record("stop_container", name)
+        self._set_state(name, "exited")
+
+    def start_container(self, name: str) -> None:
+        self._record("start_container", name)
+        self._set_state(name, "running")
+
+    def rename_container(self, name: str, new_name: str) -> None:
+        self._record("rename_container", name, new_name)
+        if name not in self.containers:
+            raise DockerError(f"No such container: {name}")
+        self.containers[new_name] = replace(self.containers.pop(name), name=new_name)
+
+    def remove_container(self, name: str) -> None:
+        self._record("remove_container", name)
+        if name not in self.containers:
+            raise DockerError(f"No such container: {name}")
+        del self.containers[name]
+
+    def _set_state(self, name: str, state: str) -> None:
+        if name not in self.containers:
+            raise DockerError(f"No such container: {name}")
+        self.containers[name] = replace(self.containers[name], state=state)
 
     def remove_image(self, reference: str) -> None:
         self._record("remove_image", reference)

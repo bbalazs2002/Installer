@@ -27,6 +27,16 @@ class DockerInfo:
 
 
 @dataclass(frozen=True)
+class MountInfo:
+    """A mount of a container: ``source`` is the volume name or the host directory."""
+
+    kind: str  # "volume" or "bind"
+    source: str
+    destination: str
+    read_only: bool = False
+
+
+@dataclass(frozen=True)
 class ContainerInfo:
     """What the installer needs to know about a (running) container."""
 
@@ -36,6 +46,12 @@ class ContainerInfo:
     exposed_ports: tuple[str, ...] = ()
     # network name -> aliases of the container on that network
     networks: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    mounts: tuple[MountInfo, ...] = ()
+    # ``"127.0.0.1:15432->5432/tcp"`` for every published port
+    published_ports: tuple[str, ...] = ()
+    command: tuple[str, ...] = ()
+    state: str = "running"  # running, exited, created, ...
+    health: str = ""  # "", starting, healthy, unhealthy
 
 
 @dataclass(frozen=True)
@@ -89,6 +105,22 @@ class Docker(ABC):
 
     @abstractmethod
     def remove_image(self, reference: str) -> None: ...
+
+    @abstractmethod
+    def pull_image(self, reference: str) -> None:
+        """``docker pull``. Used only to fetch the image of the shared database container."""
+
+    @abstractmethod
+    def stop_container(self, name: str) -> None: ...
+
+    @abstractmethod
+    def start_container(self, name: str) -> None: ...
+
+    @abstractmethod
+    def rename_container(self, name: str, new_name: str) -> None: ...
+
+    @abstractmethod
+    def remove_container(self, name: str) -> None: ...
 
     @abstractmethod
     def compose_up(

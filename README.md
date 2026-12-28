@@ -20,6 +20,8 @@ link behind (see [Upgrading from 0.1.x](#upgrading-from-01x)).
 - **Available updates** list (also checked when the menu opens).
 - **A `.env.production` wizard**, secret generation, an encrypted **vault**, secret rotation.
 - **Database** in a shared Postgres: creation (SCRAM), a backup before every update, restore.
+  The installer also **owns the Postgres container itself** (status, localhost access, a
+  restricted login for outside tools), see [The shared database](#the-shared-database).
 - **Data volumes** (named volumes and bind mounts outside the image): every volume is archived
   (`.tar.gz`) together with the database dump before each update, can be restored, and the
   archives expire with the dumps. Backups older than a year are deleted, but the newest backup of
@@ -136,6 +138,7 @@ Installer — main menu
  Backups (database and volumes: back up, restore, delete old)
  Status
  Services (stop / start optional ones)
+ Database (shared Postgres container)
  Logs
  Settings (GitHub token, known repositories)
  Update the installer
@@ -166,6 +169,10 @@ operations; the difference is only who answers the questions. There is no `--yes
 | `installer env list <app> [--json]` | the variables of an application, secrets masked |
 | `installer env set <app> NAME --stdin [--restart]` | set one variable, the value read from stdin |
 | `installer service <app> <service> stop\|start\|restart\|status [--json]` | control one optional service of a multi-service application; the choice survives updates |
+| `installer db status [--json]` | the state of the shared Postgres container (read-only) |
+| `installer db setup [--port N] [--image I] [--pull-image] [--container C] [--confirm RECREATE]` | take over (or create) the container, publish it on localhost, set up the viewer |
+| `installer db start\|restart` / `db stop --confirm STOP` | control the container |
+| `installer db viewer-password [--rotate]` | print (or renew) the password of the outside login |
 | `installer self-update [--check] [--json]` | update `installer.pyz` itself |
 
 Exit codes: `0` success, `1` failure, `2` cancelled by the user, `3` a prerequisite is missing,
@@ -234,6 +241,41 @@ esac
 Only one run at a time changes anything (a lock in the installer directory); a command that
 finds it taken fails at once instead of waiting.
 
+## The shared database
+
+The applications share one Postgres container. Up to 0.4 the installer only *used* a container
+somebody had started by hand; since 0.5 it **owns** it:
+
+- **Definition.** `database/docker-compose.yml`, `compose.env` (the administrator password, 600)
+  and `database.json` live in the installer directory. `installer db setup` writes them, and
+  the container is started from them (restart policy `unless-stopped`, a health check).
+- **Taking over a running container.** The container is described from `docker inspect` (image,
+  data volume or directory, networks and aliases, `POSTGRES_*` variables, command), a full
+  `pg_dumpall` is saved in `database/dumps/`, then the container is stopped, renamed
+  `<name>-replaced-<time>` (kept, stopped, so it can be started again; remove it yourself when all
+  is well) and recreated with the **same data**. The applications lose their connection for a
+  moment. It needs the typed word `RECREATE` (menu, or `--confirm RECREATE`). If the new
+  container does not start, the old one is started again. With no Postgres container at all,
+  `--image postgres:16` creates a new one (own volume `installer-db-data`, network
+  `shared-infra`); the image must be on the server, or `--pull-image` downloads it (the only image
+  the installer ever pulls).
+- **Localhost.** The server is published on `127.0.0.1:<port>` only (the first free port from
+  15432, or `--port`). Reaching it from another machine needs an SSH tunnel.
+- **The outside login.** Tools outside Docker log in as **`dbviewer`**, never as the
+  administrator: `pg_hba.conf` rejects the administrator over the network (`docker exec` through
+  the local socket keeps working), and allows `dbviewer` with `scram-sha-256`. `dbviewer` is not a
+  superuser, cannot create databases or roles, has at most 5 connections and a time limit per
+  statement (`statement_timeout` 60 s, `lock_timeout` 10 s, `idle_in_transaction_session_timeout`
+  5 min). It can list databases and tables and run SQL, because it is made a member of the roles
+  that own the application databases (`installer db setup` and every new application database do
+  that); roles with a special attribute are never granted. Its password is in
+  `database/viewer.password`, print it with `installer db viewer-password`. Like `compose.env`
+  (the administrator password) and `.env.production`, that file is **plain text** protected only by
+  its mode (600): whoever can read the installer's files can read it.
+- **Take care.** `dbviewer` can change and delete the data of **every** application, so the
+  protection against a wrong `DELETE` is the backup (`installer backup`). Postgres has no
+  server-side limit on the number of affected rows.
+
 ## What lives where on the server
 
 ```
@@ -241,6 +283,8 @@ finds it taken fails at once instead of waiting.
   installer.pyz                    the installer (self-updating); next to it installer.pyz.previous
   repos.json                       known repositories
   installs.json                    the registry of installations (no secrets)
+  database/                        the shared Postgres container: docker-compose.yml, compose.env (600),
+                                   database.json, viewer.password (600), dumps/ (full dumps)
   vault/vault.enc                  encrypted vault (600)
   logs/YYYY-MM-DD.log              log (secrets masked)
   tmp/                             temporary downloads (the installer cleans them up)

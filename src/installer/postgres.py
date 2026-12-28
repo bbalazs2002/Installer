@@ -34,6 +34,7 @@ from .validators import is_db_identifier
 from .vault import Vault, VaultError
 
 PG_PORT = 5432
+VIEWER_ROLE = "dbviewer"  # the restricted login for tools outside Docker (installer db)
 PREFERRED_NETWORK = "shared-infra"
 SCRAM_ITERATIONS = 4096
 SCRAM_PREFIX = "SCRAM-SHA-256"
@@ -507,6 +508,8 @@ class PostgresOps(DatabaseOps):
                         self._log.warning(f"Removing the user failed: {cleanup}")
                 raise
         client.run(f"GRANT ALL ON SCHEMA public TO {q_user};", database=database)
+        if client.role_exists(VIEWER_ROLE):  # the viewer may work on every application database
+            client.run(f"GRANT {q_user} TO {quote_ident(VIEWER_ROLE)};")
 
     def _save_password(self, installation: str, password: str) -> None:
         if self._vault_provider is None:

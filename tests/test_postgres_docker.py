@@ -289,3 +289,133 @@ class Postgres15Tests(_Tests, PostgresDockerBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(docker_usable(), "docker is not available")
+class ViewerLoginTests(PostgresDockerBase):
+    """The restricted login of ``installer db`` against a real server."""
+
+    image = IMAGES[0]
+
+    def setUp(self) -> None:
+        super().setUp()
+        from installer.channel import HeadlessChannel
+        from installer.database import (
+            DatabaseManager,
+            NetworkSpec,
+            config_from_container,
+        )
+
+        self.manager = DatabaseManager(
+            self.docker, HeadlessChannel(), self.log, self.dir / "database"
+        )
+        info = self.docker.inspect_container(self.fixture.name)
+        self.config = config_from_container(info, 15432)
+        self.assertIsInstance(self.config.networks[0], NetworkSpec)
+        self.client.run(f"CREATE ROLE {self.user} LOGIN PASSWORD 'x1x1x1x1x1';")
+        self.client.run(f"CREATE DATABASE {self.db} OWNER {self.user};")
+        self.manager._apply_hba(self.client, self.config)
+        self.manager._ensure_viewer(self.client, self.config)
+        self.manager.sync_grants(self.client)
+        self.password = (self.dir / "database" / "viewer.password").read_text().strip()
+
+    def tearDown(self) -> None:
+        for sql in (
+            f"DROP DATABASE IF EXISTS {self.db};",
+            f"DROP ROLE IF EXISTS {self.user};",
+        ):
+            try:
+                self.client.run(sql)
+            except PostgresError:
+                pass
+        try:
+            self.client.run("REASSIGN OWNED BY dbviewer TO postgres; DROP OWNED BY dbviewer;")
+            self.client.run("DROP ROLE IF EXISTS dbviewer;")
+        except PostgresError:
+            pass
+
+    def as_viewer(self, sql: str, database: str | None = None) -> tuple[int, str]:
+        path = f"/tmp/.vw-{secrets.token_hex(4)}"
+        line = f"127.0.0.1:5432:*:dbviewer:{self.password}\n"
+        self.docker.exec(
+            self.fixture.name, ["sh", "-c", f"umask 077; cat > {path}"], stdin=line.encode()
+        )
+        try:
+            result = self.docker.exec(
+                self.fixture.name,
+                ["env", f"PGPASSFILE={path}", "psql", "-w", "-h", "127.0.0.1", "-U", "dbviewer",
+                 "-d", database or self.db, "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1", "-c", sql],
+            )  # fmt: skip
+        finally:
+            self.docker.exec(self.fixture.name, ["rm", "-f", path])
+        return result.returncode, (result.stdout + result.stderr).decode()
+
+    def test_the_viewer_lists_databases_and_tables(self) -> None:
+        code, out = self.as_viewer("SELECT datname FROM pg_database;")
+        self.assertEqual(code, 0, out)
+        self.assertIn(self.db, out)
+        code, out = self.as_viewer("SELECT tablename FROM pg_tables WHERE schemaname = 'public';")
+        self.assertEqual(code, 0, out)
+
+    def test_the_viewer_can_work_on_the_tables_of_an_application(self) -> None:
+        for sql in (
+            "CREATE TABLE notes (id int, body text);",
+            "INSERT INTO notes VALUES (1, 'a');",
+            "UPDATE notes SET body = 'b';",
+            "ALTER TABLE notes ADD COLUMN extra int;",
+            "DELETE FROM notes;",
+            "DROP TABLE notes;",
+        ):
+            code, out = self.as_viewer(sql)
+            self.assertEqual(code, 0, f"{sql}: {out}")
+
+    def test_the_viewer_can_alter_what_the_application_created(self) -> None:
+        self.docker.exec(
+            self.fixture.name,
+            ["psql", "-U", "postgres", "-d", self.db, "-c",
+             f"SET ROLE {self.user}; CREATE TABLE theirs (id int);"],
+        )  # fmt: skip
+        code, out = self.as_viewer("ALTER TABLE theirs ADD COLUMN c int; DROP TABLE theirs;")
+        self.assertEqual(code, 0, out)
+
+    def test_the_viewer_cannot_do_more_than_that(self) -> None:
+        for sql in (
+            "CREATE DATABASE other;",
+            "CREATE ROLE intruder LOGIN;",
+            "ALTER ROLE dbviewer SUPERUSER;",
+            "COPY (SELECT 1) TO PROGRAM 'true';",
+            "SET ROLE postgres;",
+        ):
+            code, out = self.as_viewer(sql)
+            self.assertNotEqual(code, 0, sql)
+            self.assertIn("ERROR", out, sql)
+
+    def test_a_statement_is_cut_off_after_the_limit(self) -> None:
+        code, out = self.as_viewer("SHOW statement_timeout;")
+        self.assertEqual((code, out.strip()), (0, "1min"))
+
+    def test_the_administrator_is_refused_over_the_network(self) -> None:
+        result = self.docker.exec(
+            self.fixture.name,
+            ["psql", "-w", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres", "-c", "select 1"],
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("reject", (result.stdout + result.stderr).decode().lower())
+        # the local socket (docker exec) keeps working
+        self.assertEqual(self.client.run("SELECT 1;"), "1")
+
+    def test_a_second_setup_does_not_stack_the_rules(self) -> None:
+        self.manager._apply_hba(self.client, self.config)
+        path = self.client.run("SHOW hba_file;")
+        text = self.docker.exec(self.fixture.name, ["cat", path]).stdout.decode()
+        self.assertEqual(text.count("# >>> installer-managed"), 1)
+
+    def test_a_role_with_special_attributes_is_never_granted(self) -> None:
+        self.client.run("CREATE ROLE powerful LOGIN CREATEDB;")
+        self.client.run(f"CREATE DATABASE {self.db}_p OWNER powerful;")
+        try:
+            granted = self.manager.sync_grants(self.client)
+            self.assertNotIn("powerful", granted)
+        finally:
+            self.client.run(f"DROP DATABASE {self.db}_p;")
+            self.client.run("DROP ROLE powerful;")
