@@ -1,5 +1,6 @@
 """Unattended installation: the command line and the headless database creation."""
 
+import socket
 import unittest
 from typing import Any
 
@@ -13,7 +14,15 @@ from .appsupport import REPO as APP_REPO
 from .test_cli import CliTestCase
 from .test_postgres import NOW, OpsTestCase, manifest, pg_container
 
-PORT = "38571"
+
+def _free_port() -> str:
+    """A port nothing listens on right now (the installer really checks it)."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return str(probe.getsockname()[1])
+
+
+PORT = _free_port()
 SECRET = "s" * 40
 
 

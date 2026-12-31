@@ -327,12 +327,26 @@ def save_install_info(target: Path, info: InstallInfo) -> None:
 
 
 def is_effectively_empty(target: Path) -> bool:
-    """True if ``target`` does not exist or is an empty directory."""
+    """True if ``target`` does not exist, is empty, or holds only what an operator prepares
+    before the first installation: ``shared/data/...`` (directories, links or mount points for
+    the data) and ``backups`` (a directory or a link). Nothing inside those is looked at."""
     try:
         with os.scandir(target) as entries:
-            return next(entries, None) is None
+            names = {entry.name for entry in entries}
     except FileNotFoundError:
         return True
+    if not names:
+        return True
+    if not names <= {"shared", "backups"}:
+        return False
+    if "shared" in names:
+        shared = target / "shared"
+        try:
+            if not shared.is_dir() or set(os.listdir(shared)) - {"data"}:
+                return False
+        except OSError:
+            return False
+    return True
 
 
 @dataclass(frozen=True)

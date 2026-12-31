@@ -1,3 +1,3 @@
 """installer: interactive installer for Dockerized GitHub release deployments."""
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"

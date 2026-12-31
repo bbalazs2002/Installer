@@ -1,6 +1,22 @@
 # Changelog
 
+## 0.6.1
+
+- **`secrets:` and `configs:` files must lie inside the application's folder.** They are mounted
+  into the container like a bind mount, but only the `volumes:` of the services were checked, so
+  `secrets: x: {file: /etc/shadow}` would have passed. The installation or update now stops
+  before anything is changed.
+- **A rejected host path comes with the lines to write instead.** The error for a bind mount
+  outside `${DATA_DIR}` (or a relative one) prints `${DATA_DIR}/<name>:<container path>` and the
+  `deploy.json` entry (`"kind": "bind", "hostPath": "<name>"`); the contract now states that
+  host paths are never taken as given.
+
 ## 0.6.0
+
+(Never published on its own: its CI run failed, so the first release that contains it is 0.6.1.
+The failure showed a real gap, fixed in 0.6.1: a new installation was refused when the operator had
+already prepared `shared/data/<name>` links or mount points in the empty target folder, which is
+now allowed.)
 
 - **Everything of an application and of the installer lives in a known folder, on any disk.**
   - **No more named Docker volumes in new releases.** They sit in Docker's own storage, outside

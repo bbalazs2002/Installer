@@ -156,7 +156,7 @@ class ContractViolationTests(VolumeCase):
             "host path": (
                 [named_mount(), {"type": "bind", "source": "/etc", "target": "/e"}],
                 {"uploads": {"name": SOURCE}},
-                "outside the data directory",
+                "outside the application's data directory",
             ),
             "external": (
                 [named_mount()],
@@ -178,6 +178,24 @@ class ContractViolationTests(VolumeCase):
                 self.mounts.extend(mounts)
                 self.top.update(top)
                 self.assert_blocked(text)
+
+    def test_a_secret_file_outside_the_application_folder_is_blocked(self) -> None:
+        self.first()
+        base = self.docker.config_handler
+        assert base is not None
+        for path, blocked in (
+            ("/etc/shadow", True),
+            (f"{self.target.as_posix()}/shared/key", False),
+        ):
+            with self.subTest(path):
+                self.docker.config_handler = lambda project, compose, env, path=path: {
+                    **base(project, compose, env),
+                    "secrets": {"key": {"file": path}},
+                }
+                if blocked:
+                    self.assert_blocked("reads the host file")
+                else:
+                    self.update("0.2.0")
 
     def test_an_unusable_compose_file_is_a_release_error(self) -> None:
         self.first()
@@ -421,6 +439,7 @@ class NamedToBindMigrationTests(VolumeCase):
         self.uploads = self.data / "uploads"
 
     def to_bind(self) -> None:
+        """Switch the release to the bind directory; 0.1.0 (installed) keeps the named volume."""
         old_mounts, old_top = list(self.mounts), dict(self.top)
         self.docker.config_handler = lambda project, compose, env: {
             "name": project,
@@ -429,6 +448,9 @@ class NamedToBindMigrationTests(VolumeCase):
             },
             "volumes": old_top if "0.1.0" in str(compose) else self.top,
         }
+        self.bind_only()
+
+    def bind_only(self) -> None:
         self.mounts[:] = [
             {"type": "bind", "source": self.uploads.as_posix(), "target": "/app/uploads"}
         ]
@@ -482,7 +504,7 @@ class NamedToBindMigrationTests(VolumeCase):
 
     @unittest.skipIf(sys.platform == "win32", "symbolic links need privileges on Windows")
     def test_a_link_to_another_disk_is_used_and_a_dangling_link_is_explained(self) -> None:
-        self.to_bind()
+        self.bind_only()
         elsewhere = self.root / "hdd" / "uploads"
         elsewhere.mkdir(parents=True)
         self.data.mkdir(parents=True)
@@ -493,7 +515,7 @@ class NamedToBindMigrationTests(VolumeCase):
 
     @unittest.skipIf(sys.platform == "win32", "symbolic links need privileges on Windows")
     def test_a_dangling_link_is_not_replaced_by_a_directory(self) -> None:
-        self.to_bind()
+        self.bind_only()
         self.data.mkdir(parents=True)
         self.uploads.symlink_to(self.root / "missing-disk", target_is_directory=True)
         with self.assertRaises(ReleaseError) as ctx:

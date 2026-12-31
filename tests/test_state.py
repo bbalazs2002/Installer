@@ -165,6 +165,16 @@ class InstallInfoTests(TempDirCase):
         (self.dir / "x").write_text("1", encoding="utf-8")
         self.assertFalse(is_effectively_empty(self.dir))
 
+    def test_what_an_operator_prepares_before_the_first_installation_does_not_count(self) -> None:
+        (self.dir / "shared" / "data" / "blobs").mkdir(parents=True)
+        (self.dir / "backups").mkdir()
+        self.assertTrue(is_effectively_empty(self.dir))
+        (self.dir / "shared" / ".env.production").write_text("x", encoding="utf-8")
+        self.assertFalse(is_effectively_empty(self.dir))
+        (self.dir / "shared" / ".env.production").unlink()
+        (self.dir / "releases").mkdir()
+        self.assertFalse(is_effectively_empty(self.dir))
+
 
 if __name__ == "__main__":
     unittest.main()

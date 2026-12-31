@@ -15,6 +15,7 @@ from installer.manifest import ManifestError, VolumeSpec, load_manifest, parse_m
 from installer.validators import is_container_path, is_relative_data_path, is_volume_name
 from installer.volumes import (
     ComposeConfigError,
+    check_file_sources,
     check_volumes,
     describe,
     parse_compose_config,
@@ -169,6 +170,34 @@ class ComposeModelTests(unittest.TestCase):
         self.assertEqual(model.volume_names["uploads"], "app_uploads")
         self.assertEqual(model.external, frozenset({"ext"}))
 
+    def test_secret_and_config_files_must_stay_in_the_application_folder(self) -> None:
+        model = parse_compose_config(
+            {
+                "services": {"app": {"image": "x"}},
+                "secrets": {
+                    "ok": {"file": "/var/www/app/releases/1/key.txt"},
+                    "bad": {"file": "/etc/shadow"},
+                    "tricky": {"file": "/var/www/app/../other/key"},
+                    "env": {"environment": "TOKEN"},
+                },
+                "configs": {"cfg": {"file": "/var/www/app-evil/x"}, "inline": {"content": "x"}},
+            }
+        )
+        self.assertEqual(len(model.file_sources), 4)
+        problems = check_file_sources(model, "/var/www/app")
+        self.assertEqual(len(problems), 3, problems)
+        text = "\n".join(problems)
+        self.assertIn("'bad'", text)
+        self.assertIn("'tricky'", text)
+        self.assertIn("'cfg'", text)
+        self.assertNotIn("'ok'", text)
+
+    def test_a_rejected_host_path_comes_with_the_line_to_write(self) -> None:
+        result = check(config([bind("/srv/uploads")]), ())
+        text = "\n".join(result.problems)
+        self.assertIn("${DATA_DIR}/uploads:/app/media", text.replace("/app/uploads", "/app/media"))
+        self.assertIn('"hostPath": "uploads"', text)
+
     def test_no_volumes_at_all(self) -> None:
         model = parse_compose_config({"services": {"app": {"image": "x"}}})
         self.assertEqual((model.mounts, model.volume_names), ((), {}))
@@ -243,9 +272,11 @@ class CheckVolumesTests(unittest.TestCase):
         self.blocked(config([bind("/run/docker.sock", "/x")]), (), "Docker socket")
 
     def test_bind_outside_the_data_directory(self) -> None:
-        self.blocked(config([bind("/etc")]), (MEDIA,), "outside the data directory")
+        self.blocked(config([bind("/etc")]), (MEDIA,), "outside the application's data directory")
         self.blocked(config([bind(f"{DATA}/other")]), (MEDIA,), "does not declare")
-        self.blocked(config([bind(f"{DATA}/../etc")]), (MEDIA,), "outside the data directory")
+        self.blocked(
+            config([bind(f"{DATA}/../etc")]), (MEDIA,), "outside the application's data directory"
+        )
 
     def test_relative_bind_is_refused(self) -> None:
         self.blocked(config([bind("data/x")]), (), "relative")

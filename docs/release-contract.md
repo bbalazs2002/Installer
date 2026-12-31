@@ -156,6 +156,15 @@ keep everything of an application in one known place. Use a bind mount instead:
 mounts but `deploy.json` does not declare. Unnamed volumes (`- /cache`) are tolerated but
 reported as *not backed up*.
 
+**Host paths are never taken as given.** A compose file never says where on the server data goes:
+it writes `${DATA_DIR}/<name>` and declares `<name>` as the `hostPath` in `deploy.json`; the
+installer decides what `${DATA_DIR}` is (`<target>/shared/data`). A different host path is
+refused, and the error message prints the lines to write instead. The same holds for the files of
+top-level **`secrets:` and `configs:`** (`file: ...`): they are mounted into the container like a
+bind mount, so they must lie inside the application's own folder (for example
+`./key.txt`, which resolves into `releases/<version>/`, or `${DATA_DIR}/...`); a file such as
+`/etc/shadow` stops the installation.
+
 For the backup the image must contain `sh` and `tar` (every Debian/Alpine/busybox based image
 does; a distroless image does not). The installer starts a throw-away container of the
 application's own image for it, so nothing has to be downloaded.

@@ -60,6 +60,7 @@ from .volumes import (
     UID_ENV,
     ResolvedVolume,
     VolumeCheck,
+    check_file_sources,
     check_images,
     check_volumes,
     describe,
@@ -652,6 +653,11 @@ class Installer:
             )
         check = check_volumes(
             model, manifest.volumes, project=manifest.project_name, data_dir=str(layout.data_dir)
+        )
+        check = VolumeCheck(
+            check.resolved,
+            check.problems + tuple(check_file_sources(model, layout.root.as_posix())),
+            check.anonymous,
         )
         if check.problems:
             raise ReleaseError(

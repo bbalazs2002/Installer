@@ -51,6 +51,8 @@ class ComposeVolumeModel:
     images: dict[str, str | None] = field(default_factory=dict)
     # services that define a healthcheck (and did not disable it)
     healthchecks: frozenset[str] = frozenset()
+    # top-level ``secrets:`` / ``configs:`` backed by a file: (kind, name, absolute host path)
+    file_sources: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -126,9 +128,35 @@ def parse_compose_config(data: Any) -> ComposeVolumeModel:
         names[str(key)] = str(body.get("name") or key)
         if body.get("external"):
             external.add(str(key))
+    files: list[tuple[str, str, str]] = []
+    for kind in ("secrets", "configs"):
+        section = data.get(kind) or {}
+        if not isinstance(section, dict):
+            raise ComposeConfigError(f"the top-level {kind} are not an object")
+        for key, body in section.items():
+            if isinstance(body, dict) and body.get("file"):
+                files.append((kind, str(key), str(body["file"])))
     return ComposeVolumeModel(
-        tuple(mounts), names, frozenset(external), images, frozenset(healthchecks)
+        tuple(mounts), names, frozenset(external), images, frozenset(healthchecks), tuple(files)
     )
+
+
+def check_file_sources(model: ComposeVolumeModel, root: str) -> list[str]:
+    """Problems for every ``secrets:`` / ``configs:`` file outside the application's folder.
+
+    Such a file is mounted into the container just like a bind mount, so the same rule applies:
+    whatever the application reads from the host lives in the application's own folder.
+    """
+    base = _norm(root)
+    problems: list[str] = []
+    for kind, name, path in model.file_sources:
+        source = _norm(path)
+        if source != base and not source.startswith(base + "/"):
+            problems.append(
+                f"The {kind[:-1]} {name!r} reads the host file {path!r}, which is outside the "
+                f"application's folder ({root}); only files inside it are allowed."
+            )
+    return problems
 
 
 def bind_source(spec: VolumeSpec, data_dir: str) -> str:
@@ -247,16 +275,25 @@ def _check_bind(
             )
         elif _WINDOWS_DRIVE_RE.match(mount.source) or not source.startswith("/"):
             problems.append(
-                f"The bind mount {mount.source!r} is relative or not a plain path; use "
-                f"${{{DATA_DIR_ENV}}}/<directory> and declare it in deploy.json."
+                f"The bind mount {mount.source!r} is relative or not a plain path. Write "
+                f"${{{DATA_DIR_ENV}}}/{_leaf(mount.source)}:{mount.target} and declare it in "
+                f'deploy.json ("kind": "bind", "hostPath": "{_leaf(mount.source)}").'
             )
         else:
             problems.append(
-                f"The bind mount {mount.source!r} is outside the data directory "
-                f"({data_dir}); only ${{{DATA_DIR_ENV}}}/<directory> is allowed."
+                f"The bind mount {mount.source!r} is outside the application's data directory "
+                f"({data_dir}); host paths are never taken as given. Write "
+                f"${{{DATA_DIR_ENV}}}/{_leaf(mount.source)}:{mount.target} instead and declare "
+                f'it in deploy.json ("kind": "bind", "hostPath": "{_leaf(mount.source)}").'
             )
         return
     found[spec.name] = ResolvedVolume(spec, source, images.get(mount.service))
+
+
+def _leaf(path: str) -> str:
+    """A directory name to suggest for a rejected host path (``/srv/uploads`` -> ``uploads``)."""
+    name = posixpath.basename(path.replace("\\", "/").rstrip("/"))
+    return name if re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", name) else "data"
 
 
 def check_images(model: ComposeVolumeModel, shipped: Collection[str]) -> list[str]:
