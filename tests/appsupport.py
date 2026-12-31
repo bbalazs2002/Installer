@@ -65,6 +65,7 @@ class AppTestCase(unittest.TestCase):
             disk_free=lambda path: 100 * 2**30,
             env_configurator=DefaultEnvConfigurator(self.log.redactor),
             db_ops=self.db,
+            allow_named_volumes=True,
         )
         self.ctx._vault = MemoryVault()
         self.docker.on_up = self.app_follows_compose

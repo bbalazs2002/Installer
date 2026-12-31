@@ -20,6 +20,7 @@ Everything that touches the container goes through :class:`~installer.postgres.P
 from __future__ import annotations
 
 import json
+import shutil
 import socket
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -44,13 +45,18 @@ from .postgres import (
     quote_ident,
     quote_literal,
 )
+from .volumemigrate import MigrationError, check_link, check_target, copy_into
 
 DB_PROJECT = "installer-db"
 SERVICE = "postgres"
 PORT_RANGE = range(15432, 15500)
 DATA_DIR_IN_CONTAINER = "/var/lib/postgresql/data"
 FRESH_CONTAINER = "shared-postgres"
-FRESH_VOLUME = "installer-db-data"
+# The data lives in <installer folder>/database/data. The server's files go one level deeper
+# (PGDATA), so a mount point's own lost+found directory cannot get in the way of initdb.
+DATA_SUBDIR = "pgdata"
+PGDATA_IN_CONTAINER = f"{DATA_DIR_IN_CONTAINER}/{DATA_SUBDIR}"
+MIGRATE_WORD = "MIGRATE"
 FRESH_ALIAS = "postgres"
 MARK_BEGIN = "# >>> installer-managed (installer db setup)"
 MARK_END = "# <<< installer-managed"
@@ -169,15 +175,16 @@ def config_from_container(info: ContainerInfo, port: int) -> DatabaseConfig:
     )
 
 
-def fresh_config(image: str, port: int) -> DatabaseConfig:
+def fresh_config(image: str, port: int, data_dir: Path) -> DatabaseConfig:
     return DatabaseConfig(
         container=FRESH_CONTAINER,
         image=image,
         admin_user="postgres",
         port=port,
         networks=(NetworkSpec(PREFERRED_NETWORK, (FRESH_ALIAS,), external=False),),
-        mounts=(MountInfo("volume", FRESH_VOLUME, DATA_DIR_IN_CONTAINER),),
+        mounts=(MountInfo("bind", str(data_dir), DATA_DIR_IN_CONTAINER),),
         volume_external=False,
+        env={"PGDATA": PGDATA_IN_CONTAINER},
         has_password=True,
     )
 
@@ -271,6 +278,7 @@ class DatabaseStatus:
     viewer: str = "not set up"  # ok, missing, not set up
     ungranted: tuple[str, ...] = ()  # owners the viewer is not a member of (and may not be)
     hba: bool = False
+    data: str = ""  # where the server's files are
     note: str = ""
 
     def to_json(self) -> dict[str, object]:
@@ -292,6 +300,8 @@ class DatabaseStatus:
             lines.append("  localhost:   not published")
         if self.connections is not None:
             lines.append(f"  connections: {self.connections}")
+        if self.data:
+            lines.append(f"  data:        {self.data}")
         lines.append(f"  viewer ({VIEWER_ROLE}): {self.viewer}")
         if self.ungranted:
             lines.append("    no access to the data of: " + ", ".join(self.ungranted))
@@ -390,6 +400,11 @@ class DatabaseManager:
     def dumps_dir(self) -> Path:
         return self.directory / "dumps"
 
+    @property
+    def data_dir(self) -> Path:
+        """Where the server's data belongs: a plain directory, or a link / mount point."""
+        return self.directory.absolute() / "data"
+
     def load_config(self) -> DatabaseConfig | None:
         try:
             raw = json.loads(self.config_file.read_text(encoding="utf-8"))
@@ -414,7 +429,8 @@ class DatabaseManager:
     def status(self) -> DatabaseStatus:
         config = self.load_config()
         if config is not None:
-            return self._status_of(config.container, config.admin_user, config.port, True)
+            status = self._status_of(config.container, config.admin_user, config.port, True)
+            return DatabaseStatus(**{**asdict(status), "data": self.data_location(config)})
         found = find_postgres_containers(self._docker)
         if not found:
             return DatabaseStatus(
@@ -504,6 +520,7 @@ class DatabaseManager:
         notes: list[str] = []
         if not config.volume_external:  # nothing runs yet: a fresh container
             self._ensure_image(config.image, pull_image)
+            self._prepare_data_dir()
             self._write_definition(config, generate_secret(PASSWORD_BYTES))
             self._start_new(config)
             notes.append(f"A new database container {config.container} was created.")
@@ -539,7 +556,7 @@ class DatabaseManager:
                     "No Postgres container is running. To create one pass --image "
                     "(for example postgres:16)."
                 )
-            return fresh_config(image, chosen_port)
+            return fresh_config(image, chosen_port, self.data_dir)
         return config_from_container(self._docker.inspect_container(name), chosen_port)
 
     def _choose_port(self, wanted: int | None) -> int:
@@ -682,6 +699,139 @@ class DatabaseManager:
                 self._start_new(config)
                 notes.append("The container was started.")
         return self._finish(config, notes)
+
+    # ------------------------------------------------------------------ data location
+
+    def _prepare_data_dir(self) -> None:
+        """Make sure ``database/data`` exists (a link or mount point put there by hand is
+        used as it is; a link to a missing directory is explained, never replaced)."""
+        try:
+            check_link(self.data_dir)
+        except MigrationError as exc:
+            raise DatabaseError(str(exc)) from exc
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+
+    def _data_mount(self, config: DatabaseConfig) -> MountInfo | None:
+        for mount in config.mounts:
+            if mount.destination == DATA_DIR_IN_CONTAINER:
+                return mount
+        return None
+
+    def data_in_place(self, config: DatabaseConfig) -> bool:
+        """True if the server's data is in ``database/data`` (a link there counts)."""
+        mount = self._data_mount(config)
+        return mount is not None and mount.kind == "bind" and Path(mount.source) == self.data_dir
+
+    def data_location(self, config: DatabaseConfig) -> str:
+        """One line for the status: where the data is, and what to do if that is not
+        the installer's folder."""
+        mount = self._data_mount(config)
+        if mount is None:
+            return "the data mount was not found"
+        if self.data_in_place(config):
+            try:
+                real = self.data_dir.resolve()
+                free = shutil.disk_usage(real).free
+            except OSError:
+                return str(self.data_dir)
+            where = f"{self.data_dir}" + (f" -> {real}" if real != self.data_dir else "")
+            return f"{where} ({free / 2**30:.1f} GB free)"
+        kind = "Docker volume" if mount.kind == "volume" else "directory"
+        return (
+            f"{kind} {mount.source}, outside the installer's folder - "
+            "run 'installer db migrate-data' to move it to " + str(self.data_dir)
+        )
+
+    def migrate_data(self) -> str:
+        """Copy the server's data into ``database/data`` and run the container from there.
+
+        A full dump is made first, the container is stopped for the copy, and the old volume
+        or directory stays where it is (the installer never deletes it).
+        """
+        config = self._require_config()
+        mount = self._data_mount(config)
+        if mount is None:
+            raise DatabaseError(
+                f"The container has no mount at {DATA_DIR_IN_CONTAINER}; its data cannot be "
+                "moved by the installer."
+            )
+        if self.data_in_place(config):
+            return f"The data is already in {self.data_dir}."
+        pgdata = config.env.get("PGDATA", DATA_DIR_IN_CONTAINER)
+        if pgdata.rstrip("/") != DATA_DIR_IN_CONTAINER:
+            raise DatabaseError(
+                f"The server uses PGDATA={pgdata}, which the installer does not move. Move the "
+                "data by hand and set up the container again."
+            )
+        try:
+            check_link(self.data_dir)
+            check_target(self.data_dir / DATA_SUBDIR)
+        except MigrationError as exc:
+            raise DatabaseError(str(exc)) from exc
+        info = self._docker.inspect_container(config.container)
+        if info.state != "running":
+            raise DatabaseError(
+                "Start the database first ('installer db start'): the safety dump needs it."
+            )
+        dump = self._dump_all(config)
+        if not self._channel.ask(
+            Question(
+                Decision.CONFIRM_PLAN,
+                f"The data of {config.container} ({mount.source}) is copied to "
+                f"{self.data_dir / DATA_SUBDIR}. The database is stopped for the copy, so "
+                "every application loses its connection for a while. The old data stays "
+                f"where it is. A full dump was saved: {dump}\n\nType {MIGRATE_WORD} to continue.",
+                title="Move the database data",
+                expected=MIGRATE_WORD,
+                hint=f"Pass --confirm {MIGRATE_WORD}.",
+            )
+        ):
+            raise InstallerError("Not moved; nothing was changed.")
+        self._prepare_data_dir()
+        docker = self._docker
+        try:
+            docker.compose_stop(DB_PROJECT, self.compose_file, self.env_file)
+        except DockerError as exc:
+            raise DatabaseError(f"Stopping the database failed: {exc}") from exc
+        try:
+            copy_into(docker, config.image, mount.source, self.data_dir, subdir=DATA_SUBDIR)
+        except (MigrationError, DockerError) as exc:
+            self._restart_old(config)
+            raise DatabaseError(f"{exc} The database was started again as it was.") from exc
+        moved = DatabaseConfig(
+            **{
+                **_fields(config),
+                "mounts": tuple(
+                    MountInfo("bind", str(self.data_dir), DATA_DIR_IN_CONTAINER)
+                    if m is mount
+                    else m
+                    for m in config.mounts
+                ),
+                "env": {**config.env, "PGDATA": PGDATA_IN_CONTAINER},
+            }
+        )
+        self._write_definition(moved, None)
+        try:
+            self._start_new(moved)
+        except (DockerError, DatabaseError) as exc:
+            self._write_definition(config, None)
+            self._restart_old(config)
+            raise DatabaseError(
+                f"The database did not start from the new place ({exc}). It runs from the "
+                "old data again."
+            ) from exc
+        return (
+            f"The data is now in {self.data_dir / DATA_SUBDIR}. The old "
+            f"{'volume' if mount.kind == 'volume' else 'directory'} {mount.source} was not "
+            "touched; remove it yourself when everything works"
+            + (f" ('docker volume rm {mount.source}')." if mount.kind == "volume" else ".")
+        )
+
+    def _restart_old(self, config: DatabaseConfig) -> None:
+        try:
+            self._start_new(config)
+        except (DockerError, DatabaseError) as exc:
+            self._log.error(f"Starting the database again failed: {exc}")
 
     # ------------------------------------------------------------------ viewer and hba
 

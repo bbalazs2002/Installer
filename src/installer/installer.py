@@ -53,6 +53,7 @@ from .state import (
 )
 from .versions import Version
 from .volumebackup import VolumeBackups
+from .volumemigrate import MigrationError, copy_into
 from .volumes import (
     DATA_DIR_ENV,
     GID_ENV,
@@ -176,6 +177,9 @@ class Deps:
     clock: Callable[[], datetime] = _utcnow
     sleep: Callable[[float], None] = time.sleep
     monotonic: Callable[[], float] = time.monotonic
+    # Named Docker volumes live outside every installation folder, so a new release may not
+    # declare them. Only the tests of the legacy migration switch this on.
+    allow_named_volumes: bool = False
 
 
 # ----------------------------------------------------------------------- release helpers
@@ -382,6 +386,17 @@ class Installer:
         except ManifestError:
             manifest_path.unlink(missing_ok=True)
             raise
+        named = [v.name for v in manifest.volumes if not v.is_bind]
+        if named and not self.d.allow_named_volumes:
+            manifest_path.unlink(missing_ok=True)
+            raise ReleaseError(
+                "This release declares named Docker volume(s): "
+                + ", ".join(named)
+                + ". Named volumes live in Docker's own storage, outside the installation "
+                'folder, so they are not allowed. Declare them with "kind": "bind" and a '
+                '"hostPath" and mount ${DATA_DIR}/<hostPath> (docs/release-contract.md); '
+                "updating an installed application then copies the old volume's data over."
+            )
         for warning in manifest.warnings:
             self.d.log.warning(warning)
 
@@ -520,6 +535,7 @@ class Installer:
             self._configure_env(run)
             self._database_step(run)
             self._load_image(run, staging)
+            self._migrate_volumes(run)
             release_dir = self._activate(run, staging)
         except BaseException:
             self._start_stopped_again(run)
@@ -869,10 +885,73 @@ class Installer:
         installer's user), so Docker does not create them as root."""
         if not any(v.is_bind for v in manifest.volumes):
             return
+        for volume in manifest.volumes:
+            if volume.is_bind and volume.host_path is not None:
+                current = layout.data_dir
+                for part in volume.host_path.split("/"):
+                    current = current / part
+                    if current.is_symlink() and not current.exists():
+                        raise ReleaseError(
+                            f"{current} is a link to {current.readlink()}, which does not "
+                            "exist. Create that directory (or fix the link) first; the "
+                            "installer never creates what a link points to."
+                        )
         layout.data_dir.mkdir(mode=0o750, parents=True, exist_ok=True)
         for volume in manifest.volumes:
             if volume.is_bind and volume.host_path is not None:
                 (layout.data_dir / volume.host_path).mkdir(mode=0o750, parents=True, exist_ok=True)
+
+    def _migrate_volumes(self, run: _Run) -> None:
+        """Copy the data of a named volume of the installed release into the bind directory
+        that the new release uses under the same name (one time; the volume stays)."""
+        self._prepare_data_dirs(run.layout, run.manifest)
+        if run.kind is PlanKind.NEW or run.prior is None:
+            return
+        try:
+            old = load_manifest(
+                (run.layout.release_dir(run.prior.version) / MANIFEST_ASSET).read_bytes()
+            )
+        except (OSError, ManifestError):
+            return
+        legacy = {v.name for v in old.volumes if not v.is_bind}
+        moving = [v for v in run.manifest.volumes if v.is_bind and v.name in legacy]
+        if not moving:
+            return
+        data = self.installed_data(run.layout.root)
+        sources = {v.name: v for v in data.volumes}
+        for spec in moving:
+            if spec.name not in sources:
+                raise ReleaseError(
+                    f"The volume {spec.name} of the installed release cannot be located, so "
+                    "its data cannot be copied into the new directory. Nothing was changed."
+                )
+        if run.stopped is None:
+            self._stop_for_backup(run, data)
+        owner = (os.getuid(), os.getgid()) if hasattr(os, "getuid") else None
+        for spec in moving:
+            old_volume = sources[spec.name]
+            assert spec.host_path is not None
+            target = run.layout.data_dir / spec.host_path
+            self.d.channel.notify(
+                f"The data of the volume {old_volume.source} is copied into {target} "
+                "(the old volume stays untouched; remove it yourself once all works).",
+                title="Data volumes",
+            )
+            try:
+                entries = copy_into(
+                    self.d.docker,
+                    old_volume.image or data.image,
+                    old_volume.source,
+                    target,
+                    owner=owner,
+                )
+            except MigrationError as exc:
+                raise ReleaseError(str(exc)) from exc
+            self.d.log.info(f"Volume {spec.name}: {entries} entries copied to {target}.")
+            run.notes.append(
+                f"The old Docker volume {old_volume.source} is no longer used; remove it with "
+                f"'docker volume rm {old_volume.source}' when you no longer need it."
+            )
 
     def _activate(self, run: _Run, staging: Path) -> Path:
         layout = run.layout

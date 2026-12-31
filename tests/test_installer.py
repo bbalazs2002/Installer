@@ -116,6 +116,7 @@ class InstallerTestCase(unittest.TestCase):
             disk_free=lambda path: 100 * 2**30,
             sleep=self.fake_sleep,
             monotonic=lambda: self.clock_value,
+            allow_named_volumes=True,
         )
         self.installer = Installer(self.deps)
 

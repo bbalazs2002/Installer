@@ -4,6 +4,7 @@ import os
 import sys
 import tarfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from installer.docker import Docker, ExecResult
 from installer.envfile import read_env
 from installer.errors import UserAbort
 from installer.flows_data import backup_menu, set_key
-from installer.installer import InstallFailed, ReleaseError, RestoreChoice
+from installer.installer import Installer, InstallFailed, ReleaseError, RestoreChoice
 from installer.plan import PlanKind, StepId, format_plan
 from installer.state import load_install_info, load_installs
 from installer.status import collect_status, format_status
@@ -21,7 +22,7 @@ from installer.ui.base import UiBack
 from installer.volumebackup import backup_command, restore_command, size_command
 
 from .appsupport import AppTestCase
-from .test_installer import InstallerTestCase
+from .test_installer import REPO, InstallerTestCase
 
 SOURCE = "investment_uploads"
 UPLOADS_PATH = "/app/uploads"
@@ -411,6 +412,97 @@ class RecoveryTests(VolumeCase):
         self.assertEqual(self.docker.up_log[-1][3], "0.1.0")
 
 
+class NamedToBindMigrationTests(VolumeCase):
+    """0.6.0: data lives in the installation folder; a named volume is copied over once."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.data = self.target / "shared" / "data"
+        self.uploads = self.data / "uploads"
+
+    def to_bind(self) -> None:
+        old_mounts, old_top = list(self.mounts), dict(self.top)
+        self.docker.config_handler = lambda project, compose, env: {
+            "name": project,
+            "services": {
+                "app": {"volumes": old_mounts if "0.1.0" in str(compose) else self.mounts}
+            },
+            "volumes": old_top if "0.1.0" in str(compose) else self.top,
+        }
+        self.mounts[:] = [
+            {"type": "bind", "source": self.uploads.as_posix(), "target": "/app/uploads"}
+        ]
+        self.top.clear()
+        self.edits["volumes"] = [
+            {"name": "uploads", "kind": "bind", "hostPath": "uploads", "mountPath": "/app/uploads"}
+        ]
+
+    def test_a_new_release_may_not_declare_a_named_volume(self) -> None:
+        _, release = self.publish("0.1.0", manifest_edits=self.edits)
+        strict = Installer(replace(self.deps, allow_named_volumes=False))
+        with self.assertRaises(ReleaseError) as ctx:
+            strict.fetch_metadata(REPO, release, self.meta_dir)
+        self.assertIn("uploads", str(ctx.exception))
+        self.assertIn("bind", str(ctx.exception))
+        self.assertFalse((self.meta_dir / "deploy.json").exists())
+
+    def test_the_named_volume_is_copied_into_the_bind_directory(self) -> None:
+        self.first()
+        self.fill(a=b"hello", b=b"world")
+        self.to_bind()
+        result = self.update("0.2.0")
+        self.assertEqual(self.docker.volume_data[str(self.uploads)], {"a": b"hello", "b": b"world"})
+        self.assertEqual(self.docker.volume_data[SOURCE], {"a": b"hello", "b": b"world"})  # stays
+        self.assertTrue(any(f"docker volume rm {SOURCE}" in note for note in result.notes))
+        self.assertEqual(load_install_info(self.target).version, "0.2.0")  # type: ignore[union-attr]
+
+    def test_the_application_is_stopped_while_copying(self) -> None:
+        self.first()
+        self.fill(a=b"x")
+        self.to_bind()
+        self.update("0.2.0")
+        order = self.docker.names()
+        self.assertLess(order.index("compose_stop"), order.index("run_helper"))
+        self.assertLess(
+            order.index("run_helper"), order.index("compose_up", order.index("run_helper"))
+        )
+
+    @unittest.skipIf(sys.platform == "win32", "needs a POSIX file system")
+    def test_a_non_empty_target_is_refused_and_the_old_data_stays(self) -> None:
+        self.first()
+        self.fill(a=b"hello")
+        self.to_bind()
+        self.uploads.mkdir(parents=True)
+        (self.uploads / "stray").write_text("x")
+        with self.assertRaises(ReleaseError) as ctx:
+            self.update("0.2.0")
+        self.assertIn("not empty", str(ctx.exception))
+        self.assertEqual(load_install_info(self.target).version, "0.1.0")  # type: ignore[union-attr]
+        self.assertEqual(self.docker.volume_data[SOURCE], {"a": b"hello"})
+
+    @unittest.skipIf(sys.platform == "win32", "symbolic links need privileges on Windows")
+    def test_a_link_to_another_disk_is_used_and_a_dangling_link_is_explained(self) -> None:
+        self.to_bind()
+        elsewhere = self.root / "hdd" / "uploads"
+        elsewhere.mkdir(parents=True)
+        self.data.mkdir(parents=True)
+        self.uploads.symlink_to(elsewhere, target_is_directory=True)
+        self.first()
+        self.assertTrue(self.uploads.is_symlink())
+        self.assertTrue(elsewhere.is_dir())
+
+    @unittest.skipIf(sys.platform == "win32", "symbolic links need privileges on Windows")
+    def test_a_dangling_link_is_not_replaced_by_a_directory(self) -> None:
+        self.to_bind()
+        self.data.mkdir(parents=True)
+        self.uploads.symlink_to(self.root / "missing-disk", target_is_directory=True)
+        with self.assertRaises(ReleaseError) as ctx:
+            self.first()
+        self.assertIn("does not exist", str(ctx.exception))
+        self.assertTrue(self.uploads.is_symlink())
+        self.assertFalse((self.root / "missing-disk").exists())
+
+
 class BindMountTests(VolumeCase):
     def setUp(self) -> None:
         super().setUp()
@@ -779,3 +871,29 @@ class VolumeOnlyApplicationTests(AppTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VolumeLocationTests(unittest.TestCase):
+    def test_a_link_below_the_data_directory_is_followed(self) -> None:
+        import tempfile
+
+        from installer.installer import Layout
+        from installer.manifest import VolumeSpec
+        from installer.status import _location
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            layout = Layout(root / "app")
+            (root / "hdd" / "blobs").mkdir(parents=True)
+            layout.data_dir.mkdir(parents=True)
+            spec = VolumeSpec("blobs", "/data/blobs", kind="bind", host_path="blobs")
+            plain = _location(spec, layout)
+            self.assertFalse(plain.get("linked"))
+            if sys.platform != "win32":
+                (layout.data_dir / "blobs").symlink_to(root / "hdd" / "blobs")
+                linked = _location(spec, layout)
+                self.assertTrue(linked["linked"])
+                self.assertEqual(linked["location"], str((root / "hdd" / "blobs").resolve()))
+                self.assertIsInstance(linked["freeBytes"], int)
+            named = _location(VolumeSpec("u", "/u"), layout)
+            self.assertIn("Docker", str(named["location"]))

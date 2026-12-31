@@ -118,23 +118,15 @@ changed lines are marked in two tiers:
 
 Persistent files must live in a volume, never in the container's own file system and never in
 the release directory (`releases/<version>/` is rotated and deleted). Exactly two forms are
-allowed, and **every one must be declared in `deploy.json` under `volumes`** (and every declared
-volume must be mounted):
+allowed in a new release, and **every one must be declared in `deploy.json` under `volumes`**
+(and every declared volume must be mounted).
 
-1. **A named volume** of the compose project. Do not set `name:` on it and do not mark it
-   `external`; Compose then names it `<projectName>_<volume>`, which is what the installer backs
-   up and restores.
+**Since installer 0.6.0 an application's data lives in its installation folder.** The installer
+refuses a release that declares a *named* Docker volume: Docker keeps those in its own storage
+(`/var/lib/docker/volumes`), where the operator cannot choose the disk and the installer cannot
+keep everything of an application in one known place. Use a bind mount instead:
 
-   ```yaml
-   services:
-     app:
-       volumes:
-         - uploads:/app/uploads
-   volumes:
-     uploads:
-   ```
-
-2. **A bind mount below `${DATA_DIR}`.** The installer sets `DATA_DIR` in `compose.env` to
+1. **A bind mount below `${DATA_DIR}`.** The installer sets `DATA_DIR` in `compose.env` to
    `<target>/shared/data`, creates `${DATA_DIR}/<hostPath>` (owned by the installer's user) and
    never rotates or removes it. `APP_UID` and `APP_GID` hold the installer user's ids; running
    the container as `user: "${APP_UID}:${APP_GID}"` keeps the files reachable for that user
@@ -145,7 +137,20 @@ volume must be mounted):
          - ${DATA_DIR}/media:/app/media
    ```
 
-**Not allowed** (the installation stops before anything is changed): any other bind mount
+   `shared/data/<hostPath>` may be a **symbolic link or a mount point** that the operator created
+   by hand, for example to keep a large data set on a hard disk while the program code stays on
+   an SSD. The installer follows it (the `status` screen shows where the data really is and how
+   much room is left), uses it as it is, and never creates what a link points to: a link to a
+   directory that does not exist is reported, not replaced.
+
+2. **A named volume is only legacy.** An application installed before 0.6.0 that still uses one
+   keeps working (backups and restores included) until its next update. When the new release
+   declares the same volume `name` as a `bind` volume, the update **copies the old volume's data
+   into `shared/data/<hostPath>`** (the application is stopped meanwhile, the old volume is
+   never removed; the installer prints the `docker volume rm` command). The target directory
+   must be empty; if an earlier attempt was interrupted, empty it and run the update again.
+
+**Not allowed** (the installation stops before anything is changed): a named volume, any other bind mount
 (relative ones such as `./data` would be lost with the release directory), mounting
 `docker.sock`, `external` volumes, volumes with a custom `name:`, and volumes the compose file
 mounts but `deploy.json` does not declare. Unnamed volumes (`- /cache`) are tolerated but
@@ -231,7 +236,8 @@ the installer hard-codes nothing and reads everything from the downloaded `deplo
   - `name`: `^[a-z][a-z0-9_]{0,31}$`; for a named volume it is the key in the compose file's
     `volumes:`, and it appears in the backup file name;
   - `mountPath`: the absolute path inside the container;
-  - `kind`: `named` (default) or `bind`; `hostPath`: for `bind` only, the relative directory
+  - `kind`: `bind` with a `hostPath`. (`named`, which is also the default when `kind` is left out,
+    is refused for a new release; see "Data volumes".) `hostPath`: the relative directory
     below `${DATA_DIR}` (plain names separated by `/`, at most four, no `..`);
   - `backup`: default `true`. A volume with `"backup": false` is not archived (and the plan and
     the status screen say so);

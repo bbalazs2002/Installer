@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.6.0
+
+- **Everything of an application and of the installer lives in a known folder, on any disk.**
+  - **No more named Docker volumes in new releases.** They sit in Docker's own storage, outside
+    every installation folder. A release declares its data as `kind: bind` volumes below
+    `${DATA_DIR}` (`<target>/shared/data/<hostPath>`). `shared/data/<hostPath>` (and `backups/`,
+    and the database's `data/`) may be a **symbolic link or mount point you created by hand**, to
+    put big data on another disk; the installer follows it, never creates what a link points to
+    (a dangling link is explained), and `installer status` shows where the data really is and how
+    much room is left.
+  - **Updating an installed application that still has a named volume** copies the volume's data
+    into the new bind directory (one time, the application stopped meanwhile, owners set to the
+    installer's user, entry count checked). The old volume is never removed; the installer prints
+    the command. Installed applications keep working (backups too) until their next update.
+  - **The shared database keeps its data in `database/data/pgdata`** (inside the installer's
+    folder) instead of the Docker volume `installer-db-data`; `database/data` may be a link or a
+    mount point. An existing setup is moved with the new `installer db migrate-data` (menu
+    *Database*): dump, stop, copy, start from the new place; the old volume stays. `installer db
+    status` shows where the data is.
+  - **The vault export** is offered in the installer's folder (`vault-export.enc`) instead of the
+    home directory.
+  - **Breaking for release authors:** a release with a named volume is refused; see
+    `docs/release-contract.md`.
+
 ## 0.5.5
 
 - **Volume backup works with images that declare `VOLUME` at the mount path.** The helper

@@ -23,6 +23,10 @@ def run_db_setup(
     )
 
 
+def run_db_migrate_data(ctx: Context) -> str:
+    return ctx.database_manager().migrate_data()
+
+
 def run_db_control(ctx: Context, action: str) -> None:
     ctx.database_manager().control(action)
     ctx.log.info(f"The database container: {action} done.")

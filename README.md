@@ -18,7 +18,8 @@ standard library and tools the server already has (`whiptail`, `openssl`, `docke
 - **Database** in a shared Postgres: creation (SCRAM), a backup before every update, restore.
   The installer also **owns the Postgres container itself** (status, localhost access, a
   restricted login for outside tools), see [The shared database](#the-shared-database).
-- **Data volumes** (named volumes and bind mounts outside the image): every volume is archived
+- **Data volumes** (bind directories below the application's own folder, which may be links or
+  mount points to another disk): every volume is archived
   (`.tar.gz`) together with the database dump before each update, can be restored, and the
   archives expire with the dumps. Backups older than a year are deleted, but the newest backup of
   the database and of each volume is always kept.
@@ -251,9 +252,20 @@ somebody had started by hand; since 0.5 it **owns** it:
   is well) and recreated with the **same data**. The applications lose their connection for a
   moment. It needs the typed word `RECREATE` (menu, or `--confirm RECREATE`). If the new
   container does not start, the old one is started again. With no Postgres container at all,
-  `--image postgres:16` creates a new one (own volume `installer-db-data`, network
+  `--image postgres:16` creates a new one (data in `database/data`, network
   `shared-infra`); the image must be on the server, or `--pull-image` downloads it (the only image
   the installer ever pulls).
+- **Where the data lives.** In the installer's folder: `database/data/pgdata` (the server's
+  files are one level below the mounted directory, so the `lost+found` of a mounted disk does not
+  bother `initdb`). `database/data` may be a link or a mount point you made by hand, so the
+  database can sit on a big hard disk. A container taken over from an older setup keeps its old
+  volume or directory until you run **`installer db migrate-data`** (menu *Database*): it makes a
+  full dump, stops the database, copies the data into `database/data/pgdata` (owners kept), starts
+  the container from there and leaves the old volume where it is (remove it yourself). It needs the
+  typed word `MIGRATE` (or `--confirm MIGRATE`) and an empty `database/data/pgdata`. The status
+  shows where the data is. The Postgres image changes the owner of its files, so the installer's
+  user may not be able to look into `database/data/pgdata`; the installer measures and copies it
+  through a helper container.
 - **Localhost.** The server is published on `127.0.0.1:<port>` only (the first free port from
   15432 up to 15499, or `--port`, which may be any free port from 1024 to 65535). Reaching it from another machine needs an SSH tunnel.
 - **The outside login.** Tools outside Docker log in as **`dbviewer`**, never as the
@@ -281,7 +293,9 @@ somebody had started by hand; since 0.5 it **owns** it:
   repos.json                       known repositories
   installs.json                    the registry of installations (no secrets)
   database/                        the shared Postgres container: docker-compose.yml, compose.env (600),
-                                   database.json, viewer.password (600), dumps/ (full dumps)
+                                   database.json, viewer.password (600), dumps/ (full dumps),
+                                   data/pgdata/ (the server's data; data/ may be a link or mount point)
+  vault-export.enc                 the default place of a vault export (menu: you can type another)
   vault/vault.enc                  encrypted vault (600)
   logs/YYYY-MM-DD.log              log (secrets masked)
   tmp/                             temporary downloads (the installer cleans them up)
@@ -293,7 +307,9 @@ somebody had started by hand; since 0.5 it **owns** it:
   current -> releases/<version>    atomic switch
   shared/.env.production           600  the application's runtime environment (with secrets)
   shared/compose.env               600  compose variables (APP_VERSION, PORT, DB_NETWORK; DATA_DIR, APP_UID, APP_GID when the application has volumes)
-  shared/data/<directory>/         bind-mounted application data (never rotated or removed)
+  shared/data/<directory>/         bind-mounted application data (never rotated or removed);
+                                   may be a link or a mount point to another disk
+  backups/                         backups; may be a link or a mount point as well
   backups/<db>-<version>-<time>.dump          600  database backups
   backups/<volume>-<version>-<time>.tar.gz    600  data volume backups (same time as the dump)
   .install.json                    installation record (no passwords)
@@ -319,9 +335,9 @@ somebody had started by hand; since 0.5 it **owns** it:
   volume restore the application name, and a backup of the current state is always made first.
 - **Data is never deleted by the installer:** no `down -v`, no `docker volume rm`, no prune; the
   release rotation removes only release directories and images. The one deletion inside a volume
-  is emptying it during a restore you confirmed. Compose files may mount only the declared named
-  volumes and directories below the installer's data directory (not `docker.sock`, not other
-  host paths).
+  is emptying it during a restore you confirmed. Compose files may mount only directories below the application's
+  data directory (`shared/data`), as declared in `deploy.json` (not `docker.sock`, not other host
+  paths, and no named Docker volumes in new releases).
 
 ## Making a project installable
 

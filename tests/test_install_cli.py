@@ -12,7 +12,6 @@ from installer.state import load_install_info
 from .appsupport import REPO as APP_REPO
 from .test_cli import CliTestCase
 from .test_postgres import NOW, OpsTestCase, manifest, pg_container
-from .test_volume_flow import SOURCE, named_mount
 
 PORT = "38571"
 SECRET = "s" * 40
@@ -67,11 +66,18 @@ class InstallCliTests(CliTestCase):
         self.assertNotIn("compose_up", self.docker.names())
 
     def test_volumes_need_a_person_before_anything_is_created(self) -> None:
+        source = (self.target / "shared" / "data" / "uploads").as_posix()
         self.docker.config_handler = lambda project, compose, env: {
-            "services": {"app": {"volumes": [named_mount()]}},
-            "volumes": {"uploads": {"name": SOURCE}},
+            "services": {
+                "app": {"volumes": [{"type": "bind", "source": source, "target": "/app/uploads"}]}
+            },
         }
-        edits: Any = {"volumes": [{"name": "uploads", "mountPath": "/app/uploads"}]}
+        edits: Any = {
+            "volumes": [
+                {"name": "uploads", "kind": "bind", "hostPath": "uploads",
+                 "mountPath": "/app/uploads"}
+            ]
+        }  # fmt: skip
         self.publish("0.2.0", manifest_edits=edits)
         code, _, err = self.run_cli("install", APP_REPO, "latest", str(self.target), "--port", PORT)
         self.assertEqual(code, 4)

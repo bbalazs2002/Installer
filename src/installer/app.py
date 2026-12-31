@@ -69,6 +69,7 @@ class Context:
     # Optional overrides (tests); ``None`` keeps the Installer's real defaults.
     port_in_use: Callable[[int], bool] | None = None
     disk_free: Callable[[Path], int] | None = None
+    allow_named_volumes: bool = False  # tests of the legacy migration only
     env_configurator: EnvConfigurator | None = None
     # How operations ask questions; ``None`` means dialogs through ``ui`` (the menu).
     channel: Channel | None = None
@@ -149,6 +150,7 @@ class Context:
             clock=self.clock,
             sleep=self.sleep,
             monotonic=self.monotonic,
+            allow_named_volumes=self.allow_named_volumes,
             **overrides,  # type: ignore[arg-type]
         )
         return Installer(deps)

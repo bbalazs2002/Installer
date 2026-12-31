@@ -191,7 +191,7 @@ def _vault_list(ctx: Context) -> None:
 
 def _vault_export(ctx: Context) -> None:
     vault = _unlocked(ctx)
-    default = str(Path.home() / "installer-vault-export.enc")
+    default = str(ctx.paths.state_dir / "vault-export.enc")
     text = ctx.ui.text(
         "Where should I export it? (it will be an encrypted file)", title="Export", default=default
     )

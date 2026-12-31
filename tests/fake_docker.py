@@ -235,8 +235,17 @@ class FakeDocker(Docker):
             handled = self.helper_handler(record)
             if handled is not None:
                 return handled
-        (mount,) = mounts
         script = " ".join(command)
+        if "cp -a" in script:  # a copy between two mounts: from a volume to a directory
+            source, target = mounts
+            self.volume_data.setdefault(target.source, {}).update(
+                self.volume_data.get(source.source, {})
+            )
+            return ExecResult(0)
+        if "find " in script and "wc -l" in script:
+            (counted,) = mounts
+            return ExecResult(0, f"{len(self.volume_data.get(counted.source, {})) + 1}\n".encode())
+        (mount,) = mounts
         files = self.volume_data.setdefault(mount.source, {})
         if "tar czf" in script:
             assert stdout_to is not None

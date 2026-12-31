@@ -27,6 +27,7 @@ from .commands.backups import (
 )
 from .commands.database import (
     run_db_control,
+    run_db_migrate_data,
     run_db_setup,
     run_db_status,
     run_db_viewer_password,
@@ -203,6 +204,10 @@ def build_parser() -> argparse.ArgumentParser:
         item = db_sub.add_parser(name, help=f"{name} the database container")
         if name == "stop":
             item.add_argument("--confirm", metavar="STOP", help="the typed confirmation")
+    db_move = db_sub.add_parser(
+        "migrate-data", help="move the server's data into the installer's folder (database/data)"
+    )
+    db_move.add_argument("--confirm", metavar="MIGRATE", help="the typed confirmation")
     db_pw = db_sub.add_parser("viewer-password", help="print the outside login's password")
     db_pw.add_argument("--rotate", action="store_true", help="generate a new one first")
 
@@ -544,6 +549,9 @@ def _db(ctx: Context, args: argparse.Namespace) -> int:
             container=args.container,
         )
         print(result.text())
+        return EXIT_OK
+    if command == "migrate-data":
+        print(run_db_migrate_data(ctx))
         return EXIT_OK
     if command == "viewer-password":
         print(run_db_viewer_password(ctx, rotate=args.rotate))

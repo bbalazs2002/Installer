@@ -5,6 +5,7 @@ from __future__ import annotations
 from .app import Context
 from .commands.database import (
     run_db_control,
+    run_db_migrate_data,
     run_db_status,
     run_db_viewer_password,
 )
@@ -20,6 +21,7 @@ def database_menu(ctx: Context) -> None:
         "status": _status,
         "setup": _setup,
         "viewer": _viewer,
+        "migrate": _migrate,
         "start": lambda c: _control(c, "start"),
         "restart": lambda c: _control(c, "restart"),
         "stop": lambda c: _control(c, "stop"),
@@ -28,6 +30,7 @@ def database_menu(ctx: Context) -> None:
         Item("status", "Status"),
         Item("setup", "Set up / take over the container, localhost access"),
         Item("viewer", "Login for outside tools (password)"),
+        Item("migrate", "Move the data into the installer's folder"),
         Item("start", "Start"),
         Item("restart", "Restart"),
         Item("stop", "Stop"),
@@ -80,6 +83,10 @@ def _viewer(ctx: Context) -> None:
     if rotate:
         password = run_db_viewer_password(ctx, rotate=True)
         ctx.ui.message(f"The new password: {password}", title="Login for outside tools")
+
+
+def _migrate(ctx: Context) -> None:
+    ctx.ui.message(run_db_migrate_data(ctx), title="Database", scroll=True)
 
 
 def _control(ctx: Context, action: str) -> None:

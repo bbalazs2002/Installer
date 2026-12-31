@@ -7,6 +7,7 @@ never touches a secret.
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -15,7 +16,7 @@ from .backup import list_volume_backups
 from .docker import Docker, DockerError
 from .health import HealthChecker
 from .installer import MANIFEST_ASSET, Layout
-from .manifest import Manifest, ManifestError, load_manifest
+from .manifest import Manifest, ManifestError, VolumeSpec, load_manifest
 from .services import describe, plan_services
 from .state import InstallRecord, StateError, load_install_info
 from .versions import Version
@@ -178,9 +179,24 @@ def _volume_rows(
                 "backup": spec.backup,
                 "sizeBytes": measure_volume(docker, volume, image) if volume else None,
                 "lastBackup": newest.get(spec.name),
+                **_location(spec, layout),
             }
         )
     return tuple(rows)
+
+
+def _location(spec: VolumeSpec, layout: Layout) -> dict[str, object]:
+    """Where the data really is: a link or mount point below ``shared/data`` is followed, so
+    the operator sees which disk it sits on and how much room is left there."""
+    if spec.host_path is None:
+        return {"location": "Docker volume (in Docker's own storage)", "freeBytes": None}
+    path = layout.data_dir / spec.host_path
+    try:
+        real = path.resolve()
+        free: int | None = shutil.disk_usage(real).free
+    except OSError:
+        return {"location": str(path), "freeBytes": None}
+    return {"location": str(real), "freeBytes": free, "linked": real != path.absolute()}
 
 
 def _reported_version(body: bytes, field: str) -> Version | None:
@@ -221,6 +237,11 @@ def format_status(items: Sequence[InstallStatus]) -> str:
                 lines.append(
                     f"    {row['name']} ({row['kind']}) {row['mountPath']}  {size_text}, last backup: {last}"
                 )
+                where = row.get("location")
+                if where:
+                    free = row.get("freeBytes")
+                    room = f", {int(free) / 2**30:.1f} GB free" if isinstance(free, int) else ""
+                    lines.append(f"      data in: {where}{room}")
         if item.note:
             lines.append(f"  note: {item.note}")
         blocks.append("\n".join(lines))

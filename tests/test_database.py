@@ -134,10 +134,13 @@ class DefinitionTests(DatabaseCase):
         self.assertNotIn("adminsecret", text)
         self.assertIn('container_name: "shared-pg"', text)
 
-    def test_a_fresh_container_makes_its_own_volume_and_network(self) -> None:
-        text = render_compose(fresh_config("postgres:16", 15432))
+    def test_a_fresh_container_keeps_its_data_in_the_installer_folder(self) -> None:
+        data = self.root / "database" / "data"
+        text = render_compose(fresh_config("postgres:16", 15432, data))
         self.assertNotIn("external: true", text)
-        self.assertIn("installer-db-data", text)
+        self.assertIn(json.dumps(f"{data}:/var/lib/postgresql/data"), text)
+        self.assertIn('PGDATA: "/var/lib/postgresql/data/pgdata"', text)
+        self.assertNotIn("installer-db-data", text)
 
     def test_the_port_is_the_first_free_one(self) -> None:
         self.used = {15432, 15433}
@@ -294,6 +297,81 @@ class FreshTests(DatabaseCase):
         env = (self.root / "database" / "compose.env").read_text()
         self.assertIn("POSTGRES_PASSWORD=", env)
         self.assertNotIn("stop_container", self.docker.names())
+
+    def test_a_fresh_container_creates_database_data_and_reports_it(self) -> None:
+        manager = self.manager()
+        manager.setup(image="postgres:16")
+        self.assertTrue((self.root / "database" / "data").is_dir())
+        self.assertIn("data:", manager.status().text())
+        self.assertIn(str(self.root / "database" / "data"), manager.status().text())
+
+    @unittest.skipIf(sys.platform == "win32", "symbolic links need privileges on Windows")
+    def test_a_link_to_another_disk_is_used_and_a_dangling_one_explained(self) -> None:
+        (self.root / "database").mkdir()
+        link = self.root / "database" / "data"
+        link.symlink_to(self.root / "hdd", target_is_directory=True)
+        with self.assertRaises(DatabaseError) as caught:
+            self.manager().setup(image="postgres:16")
+        self.assertIn("does not exist", str(caught.exception))
+        self.assertNotIn("compose_up", self.docker.names())
+        (self.root / "hdd").mkdir()
+        self.manager().setup(image="postgres:16")
+        self.assertTrue(link.is_symlink())
+        self.assertIn("hdd", self.manager().status().text())
+
+
+class MigrateDataTests(DatabaseCase):
+    """The data of a container the installer took over moves into database/data."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.manager(confirm="RECREATE").setup()  # takes over; the data stays in "pgdata"
+        self.docker.volume_data["pgdata"] = {"PG_VERSION": b"16", "base/1": b"x"}
+        self.docker.containers["shared-pg"] = ContainerInfo(
+            name="shared-pg", image="postgres:16", state="running", env=OLD.env, mounts=OLD.mounts
+        )
+
+    def test_the_status_says_where_the_data_is(self) -> None:
+        text = self.manager().status().text()
+        self.assertIn("outside the installer's folder", text)
+        self.assertIn("migrate-data", text)
+
+    def test_nothing_happens_without_the_typed_confirmation(self) -> None:
+        with self.assertRaises(NeedsHuman):
+            self.manager().migrate_data()
+        self.assertEqual(self.docker.helper_log, [])
+        self.assertFalse((self.root / "database" / "data").exists())
+
+    def test_the_data_is_copied_the_definition_changes_and_the_old_volume_stays(self) -> None:
+        text = self.manager(confirm="MIGRATE").migrate_data()
+        data = self.root / "database" / "data"
+        self.assertEqual(self.docker.volume_data[str(data)], {"PG_VERSION": b"16", "base/1": b"x"})
+        self.assertEqual(self.docker.volume_data["pgdata"], {"PG_VERSION": b"16", "base/1": b"x"})
+        compose = (self.root / "database" / "docker-compose.yml").read_text()
+        self.assertIn(json.dumps(f"{data}:/var/lib/postgresql/data"), compose)
+        self.assertIn('PGDATA: "/var/lib/postgresql/data/pgdata"', compose)
+        self.assertIn("docker volume rm pgdata", text)
+        self.assertEqual(len(list((self.root / "database" / "dumps").glob("dumpall-*.sql"))), 1)
+        self.assertNotIn("outside the installer", self.manager().status().text())
+        again = self.manager(confirm="MIGRATE").migrate_data()
+        self.assertIn("already", again)
+
+    def test_a_non_empty_target_is_refused_before_anything_stops(self) -> None:
+        target = self.root / "database" / "data" / "pgdata"
+        target.mkdir(parents=True)
+        (target / "old").write_text("x")
+        with self.assertRaises(DatabaseError) as caught:
+            self.manager(confirm="MIGRATE").migrate_data()
+        self.assertIn("not empty", str(caught.exception))
+        self.assertEqual(self.docker.helper_log, [])
+
+    def test_a_failed_copy_starts_the_old_database_again(self) -> None:
+        self.docker.helper_handler = lambda rec: ExecResult(1, b"", b"no space left")
+        with self.assertRaises(DatabaseError) as caught:
+            self.manager(confirm="MIGRATE").migrate_data()
+        self.assertIn("started again", str(caught.exception))
+        compose = (self.root / "database" / "docker-compose.yml").read_text()
+        self.assertIn('"pgdata:/var/lib/postgresql/data"', compose)  # the definition is unchanged
 
 
 class ViewerPasswordTests(DatabaseCase):
