@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Documentation brought in line with 0.6.x:** the contract describes the single bind form,
+  the helper mount at `mountPath` (and the `VOLUME`-below-`mountPath` limit) and the prepared
+  target folder; the README has `db migrate-data`, a "Data on another disk" section and the
+  `secrets:`/`configs:` rule.
+- A dangling link in place of `releases`, `shared` or `backups` is explained instead of failing
+  with a Python error.
+
 ## 0.6.1
 
 - **`secrets:` and `configs:` files must lie inside the application's folder.** They are mounted

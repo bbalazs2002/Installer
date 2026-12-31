@@ -117,9 +117,9 @@ changed lines are marked in two tiers:
 ### Data volumes (anything the application keeps outside the image)
 
 Persistent files must live in a volume, never in the container's own file system and never in
-the release directory (`releases/<version>/` is rotated and deleted). Exactly two forms are
-allowed in a new release, and **every one must be declared in `deploy.json` under `volumes`**
-(and every declared volume must be mounted).
+the release directory (`releases/<version>/` is rotated and deleted). A new release has exactly
+one form of persistent data, the bind mount below `${DATA_DIR}` (1.), and **every one must be
+declared in `deploy.json` under `volumes`** (and every declared volume must be mounted).
 
 **Since installer 0.6.0 an application's data lives in its installation folder.** The installer
 refuses a release that declares a *named* Docker volume: Docker keeps those in its own storage
@@ -141,14 +141,17 @@ keep everything of an application in one known place. Use a bind mount instead:
    by hand, for example to keep a large data set on a hard disk while the program code stays on
    an SSD. The installer follows it (the `status` screen shows where the data really is and how
    much room is left), uses it as it is, and never creates what a link points to: a link to a
-   directory that does not exist is reported, not replaced.
+   directory that does not exist is reported, not replaced. The operator may prepare these
+   links, mount points and directories (and `backups/`) in the still empty target folder before
+   the first installation: a folder that holds only `shared/data/...` and `backups` counts as
+   empty for a new installation.
 
 2. **A named volume is only legacy.** An application installed before 0.6.0 that still uses one
    keeps working (backups and restores included) until its next update. When the new release
    declares the same volume `name` as a `bind` volume, the update **copies the old volume's data
    into `shared/data/<hostPath>`** (the application is stopped meanwhile, the old volume is
-   never removed; the installer prints the `docker volume rm` command). The target directory
-   must be empty; if an earlier attempt was interrupted, empty it and run the update again.
+   never removed; the installer prints the `docker volume rm` command; the copied files belong
+   to the installer's user afterwards). The target directory must be empty; if an earlier attempt was interrupted, empty it and run the update again.
 
 **Not allowed** (the installation stops before anything is changed): a named volume, any other bind mount
 (relative ones such as `./data` would be lost with the release directory), mounting
@@ -167,7 +170,11 @@ bind mount, so they must lie inside the application's own folder (for example
 
 For the backup the image must contain `sh` and `tar` (every Debian/Alpine/busybox based image
 does; a distroless image does not). The installer starts a throw-away container of the
-application's own image for it, so nothing has to be downloaded.
+application's own image for it, so nothing has to be downloaded. The container mounts the volume
+at its own `mountPath`, so an image that declares `VOLUME` at that path works. A `VOLUME` *below*
+the `mountPath` (for example `mountPath: /data` and `VOLUME /data/blobs` in the image) does not:
+Docker would have to create a mount point inside the read-only copy; give that path a volume of
+its own.
 
 ## 3. `deploy.json` (`schemaVersion: 1` or `2`)
 
@@ -200,7 +207,8 @@ application's own image for it, so nothing has to be downloaded.
     { "name": "INTRADAY_COLLECT_ENABLED", "default": "false", "validate": "^(true|false)$", "group": "advanced" }
   ],
   "volumes": [
-    { "name": "uploads", "description": "Uploaded files", "mountPath": "/app/uploads" },
+    { "name": "uploads", "kind": "bind", "hostPath": "uploads", "description": "Uploaded files",
+      "mountPath": "/app/uploads" },
     { "name": "media", "kind": "bind", "hostPath": "media", "mountPath": "/app/media", "backup": false }
   ],
   "proxy": {
@@ -242,8 +250,9 @@ the installer hard-codes nothing and reads everything from the downloaded `deplo
 - **`migrations.listAsset`**: for the downgrade check (the installed version's migrations must not
   be newer than the requested version's).
 - **`volumes[]`** (optional): the application's data volumes, see "Data volumes" above.
-  - `name`: `^[a-z][a-z0-9_]{0,31}$`; for a named volume it is the key in the compose file's
-    `volumes:`, and it appears in the backup file name;
+  - `name`: `^[a-z][a-z0-9_]{0,31}$`; it appears in the backup file name, and when an installed
+    application still has a *named* volume of the same name, that is the data copied into the
+    bind directory;
   - `mountPath`: the absolute path inside the container;
   - `kind`: `bind` with a `hostPath`. (`named`, which is also the default when `kind` is left out,
     is refused for a new release; see "Data volumes".) `hostPath`: the relative directory

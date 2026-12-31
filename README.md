@@ -22,7 +22,9 @@ standard library and tools the server already has (`whiptail`, `openssl`, `docke
   mount points to another disk): every volume is archived
   (`.tar.gz`) together with the database dump before each update, can be restored, and the
   archives expire with the dumps. Backups older than a year are deleted, but the newest backup of
-  the database and of each volume is always kept.
+  the database and of each volume is always kept. `installer status` shows where each volume's
+  data really is and how much room is left there. See
+  [Data on another disk](#data-on-another-disk).
 - **Self-update** (replacing `installer.pyz` with verification).
 - **Scripting:** every operation is also a command (`update --all`, `backup`, `restore`, ...)
   that runs the same code as the menu and stops with exit code 4 instead of asking, see
@@ -123,6 +125,29 @@ To keep the installer's files somewhere else than next to `installer.pyz`, use `
 `--token-file <file>` or `INSTALLER_TOKEN_FILE`.
 
 
+## Data on another disk
+
+Nothing forces everything onto one drive. Create what you want on another disk **before** the
+first installation (or `installer db setup`), as the user that runs the installer, and the
+installer uses it as it is; it never creates what a link points to (a link to a missing directory
+is reported):
+
+| What | Where | Typical choice |
+|---|---|---|
+| Program code | the Docker images, in Docker's storage (`/var/lib/docker`, `data-root` in the Docker settings); `releases/` only holds small files | SSD |
+| An application's data | `<application>/shared/data/<hostPath>` (a link or mount point) | HDD for big data |
+| Backups of an application | `<application>/backups` (a link or mount point) | HDD |
+| The shared database | `<installer directory>/database/data` (a link or mount point; the server's files go in `pgdata` below it) | HDD |
+| Database dumps | `<installer directory>/database/dumps` | HDD |
+
+```bash
+mkdir -p /mnt/hdd/verteron/blobs && ln -s /mnt/hdd/verteron/blobs /var/www/Verteron/shared/data/blobs
+```
+(after `mkdir -p /var/www/Verteron/shared/data`). The GitHub token stays in `~/.config/installer`
+on purpose. An application that still keeps its data in a named Docker volume (installed before
+0.6.0) is moved into `shared/data/<hostPath>` by the update to a release that declares it as a
+bind volume; the directory must be empty then.
+
 ## Usage
 
 ```
@@ -168,6 +193,7 @@ operations; the difference is only who answers the questions. There is no `--yes
 | `installer db status [--json]` | the state of the shared Postgres container (read-only) |
 | `installer db setup [--port N] [--image I] [--pull-image] [--container C] [--confirm RECREATE]` | take over (or create) the container, publish it on localhost, set up the viewer |
 | `installer db start\|restart` / `db stop --confirm STOP` | control the container |
+| `installer db migrate-data [--confirm MIGRATE]` | move the server's data into `database/data` (dump, stop, copy, start; the old volume stays) |
 | `installer db viewer-password [--rotate]` | print (or renew) the password of the outside login |
 | `installer self-update [--check] [--json]` | update `installer.pyz` itself |
 
@@ -203,7 +229,8 @@ else 0.
 `--confirm-app <application name>` (the same words the menu asks you to type), `rollback` needs
 `--confirm DOWNGRADE`. A missing or wrong word is refused.
 
-**`install`** works for a new directory only. The values of the application's variables come
+**`install`** works for a new directory only (an empty one, or one where you have only prepared
+`shared/data/...` links or mount points and `backups`). The values of the application's variables come
 from `--env-file` (lines like `NAME='value'`; a name the release does not declare is an error),
 the defaults and generated secrets fill the rest (a required value nobody supplied is an
 error). The database is created with a generated
@@ -323,8 +350,9 @@ somebody had started by hand; since 0.5 it **owns** it:
   corruption; authenticity comes from the GitHub account. That is why the compose file changes
   are **shown** on every update, risky changed lines (`privileged`, `volumes`, ports not bound
   to loopback, ...) need a separate confirmation (a new installation gets one review of the whole
-  file), mounting `docker.sock` or host paths outside the data directory is refused outright, and
-  `build:` is forbidden.
+  file), mounting `docker.sock` or host paths outside the data directory is refused outright (so
+  are `secrets:` and `configs:` files outside the application's folder), and `build:` is
+  forbidden.
 - **Secrets:** the token travels only in the `Authorization` header (the header is dropped on a
   redirect), passwords never appear in command-line arguments or environment variables, and the
   log and the screen replace every known secret with `***`. The vault uses scrypt + AES-256 +
@@ -368,7 +396,8 @@ python scripts/build_pyz.py                    # dist/installer.pyz
 - Tests run against a fake GitHub (a local `http.server`), a fake Docker and a fake UI.
 - The **real Docker tests** (throw-away `postgres:17-alpine` and `postgres:15-alpine` containers,
   `docker compose config`, throw-away volumes archived and restored through a helper container) and the **real `whiptail` tests** (Linux, pty) are marked separately;
-  they are skipped without Docker or with `INSTALLER_SKIP_DOCKER_TESTS=1`.
+  they are skipped without Docker or with `INSTALLER_SKIP_DOCKER_TESTS=1`. The tests of the copy of a
+  volume into a directory need a Linux host (they are skipped on Windows).
 - On Windows the Linux-specific parts (`flock`, `whiptail`, atomic link replacement) use fallbacks;
   the full verification runs on Linux (CI: Python 3.10 and 3.12).
 

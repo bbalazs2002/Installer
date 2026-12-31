@@ -514,6 +514,15 @@ class NamedToBindMigrationTests(VolumeCase):
         self.assertTrue(elsewhere.is_dir())
 
     @unittest.skipIf(sys.platform == "win32", "symbolic links need privileges on Windows")
+    def test_a_dangling_backups_link_is_explained(self) -> None:
+        self.bind_only()
+        (self.target / "backups").symlink_to(self.root / "missing-disk", target_is_directory=True)
+        with self.assertRaises(ReleaseError) as ctx:
+            self.first()
+        self.assertIn("does not exist", str(ctx.exception))
+        self.assertFalse((self.root / "missing-disk").exists())
+
+    @unittest.skipIf(sys.platform == "win32", "symbolic links need privileges on Windows")
     def test_a_dangling_link_is_not_replaced_by_a_directory(self) -> None:
         self.bind_only()
         self.data.mkdir(parents=True)

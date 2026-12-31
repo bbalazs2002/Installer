@@ -528,6 +528,12 @@ class Installer:
         )
         log.info(f"{job.plan.kind.value}: {manifest.name} {version} -> {job.target}")
         for directory in (layout.releases, layout.shared, layout.backups):
+            if directory.is_symlink() and not directory.exists():
+                raise ReleaseError(
+                    f"{directory} is a link to {directory.readlink()}, which does not exist. "
+                    "Create that directory (or fix the link) first; the installer never "
+                    "creates what a link points to."
+                )
             directory.mkdir(parents=True, exist_ok=True)
 
         staging = self._stage(job, layout, version)
