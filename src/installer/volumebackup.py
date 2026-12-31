@@ -1,7 +1,7 @@
 """Backing up and restoring the data volumes (compressed ``.tar.gz`` archives).
 
 The archive is made by a throw-away container of the application's own image (so nothing has
-to be downloaded): ``tar czf - -C /data .`` writes to the container's standard output, which
+to be downloaded): ``tar czf - -C <mountPath> .`` writes to the container's standard output, which
 the installer streams into a file it created itself with mode 600. Nothing is ever written
 into ``backups/`` by root, so the old backups can always be deleted by the installer's user.
 Every archive is read back completely before it counts as a backup.
@@ -13,6 +13,7 @@ contents is made first.
 
 from __future__ import annotations
 
+import shlex
 import tarfile
 from collections.abc import Callable, Sequence
 from datetime import datetime
@@ -25,15 +26,40 @@ from .errors import InstallerError, UserAbort
 from .logging_ import Logger
 from .volumes import ResolvedVolume
 
-DATA_MOUNT = "/data"
-BACKUP_COMMAND = ("sh", "-c", f"tar czf - -C {DATA_MOUNT} .")
-SIZE_COMMAND = ("sh", "-c", f"du -sk {DATA_MOUNT}")
-# The glob patterns cover hidden files without matching "." and ".." (POSIX sh, busybox-safe).
-RESTORE_COMMAND = (
-    "sh",
-    "-c",
-    f"rm -rf -- {DATA_MOUNT}/* {DATA_MOUNT}/.[!.]* {DATA_MOUNT}/..?* && tar xzf - -C {DATA_MOUNT}",
-)
+
+def _target(mount_path: str) -> str:
+    """The container path, shell-quoted (``deploy.json`` already forbids quotes and ``..``)."""
+    return shlex.quote(mount_path.rstrip("/") or "/")
+
+
+def backup_command(mount_path: str) -> tuple[str, ...]:
+    return ("sh", "-c", f"tar czf - -C {_target(mount_path)} .")
+
+
+def size_command(mount_path: str) -> tuple[str, ...]:
+    return ("sh", "-c", f"du -sk {_target(mount_path)}")
+
+
+def restore_command(mount_path: str) -> tuple[str, ...]:
+    # The glob patterns cover hidden files without matching "." and ".." (POSIX sh,
+    # busybox-safe); they stay outside the quotes so the shell expands them.
+    q = _target(mount_path)
+    return (
+        "sh",
+        "-c",
+        f"rm -rf -- {q}/* {q}/.[!.]* {q}/..?* && tar xzf - -C {q}",
+    )
+
+
+def _hint(stderr: bytes) -> str:
+    """The tail of the helper's error output, with a pointer for the image-``VOLUME`` clash."""
+    text = _tail(stderr)
+    if "read-only file system" in text:
+        text += (
+            " (The image declares a VOLUME below the volume's mountPath, so Docker has to"
+            " create a mount point inside it; give that path its own volume.)"
+        )
+    return text
 
 
 class VolumeBackupError(InstallerError):
@@ -88,12 +114,12 @@ class VolumeBackups:
         try:
             result = self._docker.run_helper(
                 image,
-                BACKUP_COMMAND,
-                mounts=[HelperMount(volume.source, DATA_MOUNT, read_only=True)],
+                backup_command(volume.spec.mount_path),
+                mounts=[HelperMount(volume.source, volume.spec.mount_path, read_only=True)],
                 stdout_to=path,
             )
             if result.returncode != 0:
-                raise VolumeBackupError(_tail(result.stderr) or "tar exited with an error.")
+                raise VolumeBackupError(_hint(result.stderr) or "tar exited with an error.")
             _read_back(path)
         except (VolumeBackupError, DockerError):
             path.unlink(missing_ok=True)
@@ -186,8 +212,8 @@ class VolumeBackups:
             _read_back(archive)
             result = self._docker.run_helper(
                 image,
-                RESTORE_COMMAND,
-                mounts=[HelperMount(volume.source, DATA_MOUNT)],
+                restore_command(volume.spec.mount_path),
+                mounts=[HelperMount(volume.source, volume.spec.mount_path)],
                 stdin_from=archive,
             )
         except DockerError as exc:
@@ -195,7 +221,7 @@ class VolumeBackups:
         if result.returncode != 0:
             raise VolumeBackupError(
                 f"Restoring the volume {volume.name} failed: "
-                f"{_tail(result.stderr) or 'tar error'}. The state before the restore "
+                f"{_hint(result.stderr) or 'tar error'}. The state before the restore "
                 f"was saved in: {safety}"
             )
 
@@ -214,8 +240,8 @@ def measure_volume(docker: Docker, volume: ResolvedVolume, image: str) -> int | 
             return None
         result = docker.run_helper(
             image,
-            SIZE_COMMAND,
-            mounts=[HelperMount(volume.source, DATA_MOUNT, read_only=True)],
+            size_command(volume.spec.mount_path),
+            mounts=[HelperMount(volume.source, volume.spec.mount_path, read_only=True)],
             timeout=300,
         )
     except DockerError:

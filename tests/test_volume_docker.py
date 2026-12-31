@@ -7,6 +7,7 @@ nothing else on the machine is touched.
 """
 
 import secrets
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -184,6 +185,82 @@ class RealVolumeTests(unittest.TestCase):
         self.assertEqual((data / "pic.png").read_bytes(), b"png-bytes")
         self.assertTrue((data / ".hidden").exists())
         self.assertFalse((data / "new.txt").exists())
+
+    # -- an image that declares VOLUME at the volume's own mountPath (the 0.5.5 bug) ---------
+
+    def build_volume_image(self, volume_line: str) -> str:
+        tag = f"installer-test-image:{secrets.token_hex(4)}"
+        dockerfile = f"FROM {IMAGE}\n{volume_line}\n"
+        built = subprocess.run(
+            ["docker", "build", "-q", "-t", tag, "-"],
+            input=dockerfile.encode(),
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(built.returncode, 0, built.stderr)
+        self.addCleanup(lambda: _run("rmi", "-f", tag))
+        return tag
+
+    def round_trip(self, volume: ResolvedVolume, image: str, path_in_volume: str) -> None:
+        archive = self.volumes.archive(volume, image, "0.1.0", self.backups, NOW)
+        with tarfile.open(archive) as tar:
+            self.assertIn("a.txt", {n.removeprefix("./") for n in tar.getnames()})
+        self.assertGreater(measure_volume(self.docker, volume, image) or 0, 0)
+        self.sh(volume, "echo junk > /data/junk && rm /data/a.txt")
+        self.ui.push("investment")
+        self.volumes.restore_all(
+            [(volume, archive)],
+            image,
+            app_name="investment",
+            backups_dir=self.backups,
+            now=NOW.replace(minute=5),
+        )
+        self.assertEqual(self.sh(volume, "ls /data").split(), ["a.txt", "sub"])
+        del path_in_volume
+
+    def test_an_image_volume_at_the_mount_path_is_backed_up_and_restored(self) -> None:
+        image = self.build_volume_image("VOLUME /data/blobs")
+        name = f"installer-test-{secrets.token_hex(4)}"
+        self.assertEqual(_run("volume", "create", name).returncode, 0)
+        self.addCleanup(lambda: _run("volume", "rm", "-f", name))
+        volume = ResolvedVolume(VolumeSpec("blobs", "/data/blobs"), name)
+        self.sh(volume, "mkdir -p /data/sub && echo hello > /data/a.txt")
+        self.round_trip(volume, image, "/data/blobs")
+
+    @unittest.skipIf(sys.platform == "win32", "bind mounts of Windows paths are not supported")
+    def test_an_image_volume_at_a_bind_mount_path_works_too(self) -> None:
+        image = self.build_volume_image("VOLUME /data/blobs")
+        data = self.dir / "shared" / "data" / "blobs"
+        (data / "sub").mkdir(parents=True)
+        (data / "a.txt").write_text("hello\n")
+        spec = VolumeSpec("blobs", "/data/blobs", kind="bind", host_path="blobs")
+        volume = ResolvedVolume(spec, str(data))
+        archive = self.volumes.archive(volume, image, "0.1.0", self.backups, NOW)
+        (data / "a.txt").unlink()
+        self.ui.push("investment")
+        self.volumes.restore_all(
+            [(volume, archive)], image, app_name="investment", backups_dir=self.backups, now=NOW
+        )
+        self.assertEqual((data / "a.txt").read_text(), "hello\n")
+
+    def test_an_image_volume_below_the_mount_path_is_explained(self) -> None:
+        image = self.build_volume_image("VOLUME /data/blobs")
+        name = f"installer-test-{secrets.token_hex(4)}"
+        self.assertEqual(_run("volume", "create", name).returncode, 0)
+        self.addCleanup(lambda: _run("volume", "rm", "-f", name))
+        volume = ResolvedVolume(VolumeSpec("all", "/data"), name)
+        with self.assertRaises(VolumeBackupError) as ctx:
+            self.volumes.archive(volume, image, "0.1.0", self.backups, NOW)
+        self.assertIn("own volume", str(ctx.exception))
+        self.assertEqual(list(self.backups.glob("*")), [])
+
+    def test_a_mount_path_with_odd_characters_is_quoted(self) -> None:
+        name = f"installer-test-{secrets.token_hex(4)}"
+        self.assertEqual(_run("volume", "create", name).returncode, 0)
+        self.addCleanup(lambda: _run("volume", "rm", "-f", name))
+        volume = ResolvedVolume(VolumeSpec("odd", "/app/my data;x"), name)
+        archive = self.volumes.archive(volume, IMAGE, "0.1.0", self.backups, NOW)
+        self.assertGreater(archive.stat().st_size, 0)
 
     def test_the_helper_is_a_plain_subprocess_call_without_a_shell(self) -> None:
         # a guard on the real command line: the volume name is never interpreted by a shell

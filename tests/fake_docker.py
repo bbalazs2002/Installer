@@ -235,7 +235,7 @@ class FakeDocker(Docker):
             handled = self.helper_handler(record)
             if handled is not None:
                 return handled
-        (mount,) = [m for m in mounts if m.target == "/data"]
+        (mount,) = mounts
         script = " ".join(command)
         files = self.volume_data.setdefault(mount.source, {})
         if "tar czf" in script:
@@ -259,7 +259,7 @@ class FakeDocker(Docker):
             return ExecResult(0)
         if "du -sk" in script:
             kilobytes = max(1, sum(len(c) for c in files.values()) // 1024)
-            return ExecResult(0, f"{kilobytes}\t/data\n".encode())
+            return ExecResult(0, f"{kilobytes}\t{mount.target}\n".encode())
         return ExecResult(1, b"", b"unknown helper command")
 
     def exec(

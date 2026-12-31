@@ -18,12 +18,16 @@ from installer.plan import PlanKind, StepId, format_plan
 from installer.state import load_install_info, load_installs
 from installer.status import collect_status, format_status
 from installer.ui.base import UiBack
-from installer.volumebackup import BACKUP_COMMAND, RESTORE_COMMAND, SIZE_COMMAND
+from installer.volumebackup import backup_command, restore_command, size_command
 
 from .appsupport import AppTestCase
 from .test_installer import InstallerTestCase
 
 SOURCE = "investment_uploads"
+UPLOADS_PATH = "/app/uploads"
+BACKUP_COMMAND = backup_command(UPLOADS_PATH)
+RESTORE_COMMAND = restore_command(UPLOADS_PATH)
+SIZE_COMMAND = size_command(UPLOADS_PATH)
 
 
 def named_mount(target: str = "/app/uploads", source: str = "uploads") -> dict[str, object]:
@@ -216,7 +220,9 @@ class BackupBeforeUpdateTests(VolumeCase):
         self.assertEqual(record.image, "investment:0.1.0")  # the image that is already loaded
         self.assertEqual(record.command, BACKUP_COMMAND)
         (mount,) = record.mounts
-        self.assertEqual((mount.source, mount.target, mount.read_only), (SOURCE, "/data", True))
+        self.assertEqual(
+            (mount.source, mount.target, mount.read_only), (SOURCE, UPLOADS_PATH, True)
+        )
 
     def test_with_a_database_both_belong_to_one_set(self) -> None:
         self.edits.pop("database")  # the sample manifest requires a database
@@ -316,7 +322,7 @@ class PreflightTests(VolumeCase):
     def test_not_enough_space_for_the_volume_backup(self) -> None:
         self.first()
         self.docker.helper_handler = lambda rec: (
-            ExecResult(0, b"5000000\t/data\n") if rec.command == SIZE_COMMAND else None
+            ExecResult(0, b"5000000\t/app/uploads\n") if rec.command == SIZE_COMMAND else None
         )
         self.deps.disk_free = lambda path: 3 * 2**30
         _, release = self.publish("0.2.0", manifest_edits=self.edits)

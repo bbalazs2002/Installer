@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.5
+
+- **Volume backup works with images that declare `VOLUME` at the mount path.** The helper
+  container mounted every volume at a fixed `/data`; an image with `VOLUME /data/blobs` made
+  Docker create a mount point inside that read-only mount ("read-only file system"), so the
+  backup, the size measurement and the restore failed (and an update stopped at the backup). The
+  helper now mounts the volume at its own `mountPath` from `deploy.json`, quoted for the shell;
+  the archive format is unchanged, so every old backup can still be restored. If the image
+  declares a `VOLUME` *below* the `mountPath`, the error now says what to do (give that path its
+  own volume).
+
 ## 0.5.4
 
 - **`dbviewer` can read the tables of every owner.** "permission denied for table ..." appeared
