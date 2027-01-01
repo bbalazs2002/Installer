@@ -16,7 +16,9 @@ export const SECURITY_HEADERS = {
   'Content-Security-Policy':
     "default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'",
   'X-Content-Type-Options': 'nosniff',
-  'Referrer-Policy': 'no-referrer',
+  // Not 'no-referrer': with it a browser sends 'Origin: null' on form posts, which the CSRF
+  // check (rightly) refuses.
+  'Referrer-Policy': 'same-origin',
   'X-Frame-Options': 'DENY',
   'Cache-Control': 'no-store',
   'Cross-Origin-Opener-Policy': 'same-origin',
@@ -64,7 +66,7 @@ export async function readBody(req) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new HttpError(413, 'A kérés túl nagy.');
+    if (size > MAX_BODY) throw new HttpError(413, 'The request is too large.');
     chunks.push(chunk);
   }
   const text = Buffer.concat(chunks).toString('utf8');
@@ -74,7 +76,7 @@ export async function readBody(req) {
       const value = JSON.parse(text || '{}');
       return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
     } catch {
-      throw new HttpError(400, 'Hibás JSON.');
+      throw new HttpError(400, 'Invalid JSON.');
     }
   }
   return Object.fromEntries(new URLSearchParams(text));
@@ -145,11 +147,11 @@ export class Csrf {
   /** Double-submit cookie plus the Origin check; throws 403 otherwise. */
   verify(req, cookies, submitted) {
     const origin = req.headers.origin;
-    if (origin && origin !== this.origin) throw new HttpError(403, 'Érvénytelen kérés (origin).');
+    if (origin && origin !== this.origin) throw new HttpError(403, 'Invalid request (origin).');
     const cookie = cookies[this.name];
     const value = String(submitted ?? req.headers['x-csrf-token'] ?? '');
     if (!cookie || !value || !safeEqual(cookie, value)) {
-      throw new HttpError(403, 'Az oldal lejárt, töltsd be újra.');
+      throw new HttpError(403, 'This page has expired, please reload it.');
     }
   }
 }

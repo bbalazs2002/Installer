@@ -37,17 +37,17 @@ export class AuthError extends Error {
 export function normalizeEmail(text) {
   const email = String(text ?? '').normalize('NFKC').trim().toLowerCase();
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    throw new AuthError('Az e-mail cím nem érvényes.', 'bad_email');
+    throw new AuthError('The e-mail address is not valid.', 'bad_email');
   }
   return email;
 }
 
 export function passwordProblem(password, email) {
   if (typeof password !== 'string' || password.length < MIN_PASSWORD) {
-    return `A jelszó legalább ${MIN_PASSWORD} karakter legyen.`;
+    return `The password must be at least ${MIN_PASSWORD} characters long.`;
   }
   if (password.toLowerCase() === String(email).toLowerCase()) {
-    return 'A jelszó nem egyezhet az e-mail címmel.';
+    return 'The password must not be the e-mail address.';
   }
   return null;
 }
@@ -92,10 +92,10 @@ export class Auth {
   async createUser({ email, name, isAdmin = false }) {
     const address = normalizeEmail(email);
     const display = String(name ?? '').trim();
-    if (!display || display.length > 100) throw new AuthError('A név megadása kötelező.', 'bad_name');
+    if (!display || display.length > 100) throw new AuthError('The name is required.', 'bad_name');
     return transaction(this.pool, async (db) => {
       if (await this.findUserByEmail(address, db)) {
-        throw new AuthError('Ilyen e-mail címmel már van felhasználó.', 'exists');
+        throw new AuthError('There is already an account with this e-mail address.', 'exists');
       }
       const user = await this.one(
         'INSERT INTO users (email, name, is_admin, created_at) VALUES ($1, $2, $3, $4) RETURNING *',
@@ -147,33 +147,41 @@ export class Auth {
    * Finishes an invite or a reset: the new password and/or the authenticator. Returns the
    * recovery codes, shown once.
    */
-  async completeSetup(token, { password, password2, secret, tag, code }) {
+  /**
+   * What a setup form may be checked for without changing anything: the password (``step``
+   * 'password') or the password and the authenticator's code (``step`` 'all'). Throws an
+   * ``AuthError`` whose ``code`` says which part is wrong.
+   */
+  async checkSetup(token, { password, password2, secret, tag, code }, step = 'all') {
     const setup = await this.findSetup(token);
-    if (!setup) throw new AuthError('A link lejárt vagy már felhasználták.', 'expired');
-    let passwordHash = null;
+    if (!setup) throw new AuthError('The link has expired or was already used.', 'expired');
     if (setup.reset_password) {
       const problem = passwordProblem(password, setup.email);
       if (problem) throw new AuthError(problem, 'bad_password');
-      if (password !== password2) throw new AuthError('A két jelszó nem egyezik.', 'bad_password');
-      passwordHash = await this.hasher.hash(password);
+      if (password !== password2) throw new AuthError('The two passwords do not match.', 'bad_password');
     }
-    let sealed = null;
-    if (setup.reset_totp) {
+    if (setup.reset_totp && step === 'all') {
       if (typeof secret !== 'string' || tag !== this.setupTag(token, secret)) {
-        throw new AuthError('Az oldal lejárt, töltsd be újra.', 'expired');
+        throw new AuthError('This page has expired, please reload it.', 'expired');
       }
       if (matchTotp(secret, String(code ?? '').trim(), 0, this.now().getTime()) === null) {
-        throw new AuthError('A kód nem egyezik. Ellenőrizd a telefon óráját, és próbáld újra.', 'bad_code');
+        throw new AuthError('The code does not match. Check the clock of your phone and try again.', 'bad_code');
       }
-      sealed = this.box.seal(secret);
     }
+    return setup;
+  }
+
+  async completeSetup(token, form) {
+    const setup = await this.checkSetup(token, form);
+    const passwordHash = setup.reset_password ? await this.hasher.hash(form.password) : null;
+    const sealed = setup.reset_totp ? this.box.seal(form.secret) : null;
     return transaction(this.pool, async (db) => {
       const used = await this.one(
         `UPDATE setup_tokens SET used_at = $2 WHERE token_hash = $1 AND used_at IS NULL RETURNING user_id`,
         [sha256(token), this.now()],
         db,
       );
-      if (!used) throw new AuthError('A link már felhasználták.', 'expired');
+      if (!used) throw new AuthError('The link was already used.', 'expired');
       const userId = setup.user_id;
       if (passwordHash) {
         await db.query(
@@ -512,15 +520,15 @@ export class Auth {
   /** The parameters of ``/authorize``; returns ``{client}`` or ``{error}`` (no redirect then). */
   async checkAuthorize(params) {
     const client = params.client_id ? await this.getClient(params.client_id) : null;
-    if (!client || client.disabled_at) return { error: 'Ismeretlen alkalmazás.' };
+    if (!client || client.disabled_at) return { error: 'Unknown application.' };
     if (!client.redirect_uris.includes(params.redirect_uri)) {
-      return { error: 'A visszairányítási cím nincs regisztrálva ennél az alkalmazásnál.' };
+      return { error: 'The redirect address is not registered for this application.' };
     }
     const state = params.state ?? '';
-    if (!state || Buffer.byteLength(state) > 512) return { error: 'Hiányzó vagy túl hosszú állapotjelző.' };
-    if (params.code_challenge_method !== 'S256') return { error: 'Csak az S256 módszer engedélyezett.' };
+    if (!state || Buffer.byteLength(state) > 512) return { error: 'The state value is missing or too long.' };
+    if (params.code_challenge_method !== 'S256') return { error: 'Only the S256 method is allowed.' };
     if (!/^[A-Za-z0-9_-]{43}$/.test(params.code_challenge ?? '')) {
-      return { error: 'A code_challenge érvénytelen.' };
+      return { error: 'The code_challenge is not valid.' };
     }
     return { client };
   }
@@ -731,14 +739,14 @@ export class Auth {
 
   async rename(userId, name) {
     const display = String(name ?? '').trim();
-    if (!display || display.length > 100) throw new AuthError('A név megadása kötelező.', 'bad_name');
+    if (!display || display.length > 100) throw new AuthError('The name is required.', 'bad_name');
     await this.pool.query('UPDATE users SET name = $2 WHERE id = $1', [userId, display]);
   }
 
   async changeEmail(userId, newEmail, ip) {
     const address = normalizeEmail(newEmail);
     const other = await this.findUserByEmail(address);
-    if (other && other.id !== userId) throw new AuthError('Ilyen e-mail címmel már van felhasználó.', 'exists');
+    if (other && other.id !== userId) throw new AuthError('There is already an account with this e-mail address.', 'exists');
     await this.pool.query('UPDATE users SET email = $2 WHERE id = $1', [userId, address]);
     await this.event(userId, 'email_changed', { ip });
   }
@@ -763,10 +771,10 @@ export class Auth {
 
   async rebindTotp(userId, { secret, tag, code }, ip) {
     if (typeof secret !== 'string' || tag !== this.box.sign(`rebind:${userId}:${secret}`)) {
-      throw new AuthError('Az oldal lejárt, töltsd be újra.', 'expired');
+      throw new AuthError('This page has expired, please reload it.', 'expired');
     }
     if (matchTotp(secret, String(code ?? '').trim(), 0, this.now().getTime()) === null) {
-      throw new AuthError('A kód nem egyezik.', 'bad_code');
+      throw new AuthError('The code does not match.', 'bad_code');
     }
     await this.pool.query(
       `INSERT INTO totp (user_id, secret_enc, last_step, created_at) VALUES ($1, $2, 0, $3)

@@ -36,8 +36,8 @@ export function loadConfig(env = process.env) {
     ipLockoutMinutes: number(env, 'IP_LOCKOUT_MINUTES', 15),
     inviteValidHours: number(env, 'INVITE_VALID_HOURS', 72),
     hashConcurrency: number(env, 'HASH_CONCURRENCY', 2),
-    issuer: env.TOTP_ISSUER || 'Belépés',
+    issuer: env.TOTP_ISSUER || new URL(publicUrl).hostname,
   };
 }
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.0.1';

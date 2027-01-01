@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { parseArgs, run } from '../src/cli.js';
+import { VERSION } from '../src/config.js';
 import { haveDatabase, makeWorld } from './helpers.js';
 
 const skip = !haveDatabase && 'TEST_DATABASE_URL is not set';
@@ -53,7 +54,7 @@ describe('admin commands', { skip }, () => {
   });
 
   test('status, rotate-key and unknown commands', async () => {
-    assert.equal((await go('status')).version, '1.0.0');
+    assert.equal((await go('status')).version, VERSION);
     assert.equal((await go('rotate-key')).updated, 0);
     await assert.rejects(go('nonsense'), (e) => e.code === 'usage');
   });

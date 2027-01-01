@@ -21,13 +21,13 @@ export class Admin {
 
   async #user(email) {
     const user = await this.auth.findUserByEmail(email);
-    if (!user) throw new AuthError('Nincs ilyen felhasználó.', 'no_user');
+    if (!user) throw new AuthError('There is no such user.', 'no_user');
     return user;
   }
 
   async #client(id) {
     const client = await this.auth.getClient(id);
-    if (!client) throw new AuthError('Nincs ilyen kliens.', 'no_client');
+    if (!client) throw new AuthError('There is no such client.', 'no_client');
     return client;
   }
 
@@ -170,29 +170,29 @@ export class Admin {
   // ------------------------------------------------------------------------------- clients
 
   #checkClient({ id, display, redirects, access }) {
-    if (!CLIENT_ID.test(id ?? '')) throw new AuthError('A kliens azonosítója: kisbetű, szám, kötőjel.', 'bad_client');
-    if (!display) throw new AuthError('A megjelenített név kötelező.', 'bad_client');
-    if (!redirects?.length) throw new AuthError('Legalább egy visszairányítási cím kell.', 'bad_client');
+    if (!CLIENT_ID.test(id ?? '')) throw new AuthError('The client id: lower-case letters, digits and hyphens.', 'bad_client');
+    if (!display) throw new AuthError('The display name is required.', 'bad_client');
+    if (!redirects?.length) throw new AuthError('At least one redirect address is needed.', 'bad_client');
     for (const uri of redirects) {
       let parsed;
       try {
         parsed = new URL(uri);
       } catch {
-        throw new AuthError(`Érvénytelen cím: ${uri}`, 'bad_client');
+        throw new AuthError(`Not a valid address: ${uri}`, 'bad_client');
       }
       const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
       if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) {
-        throw new AuthError(`A visszairányítási cím https legyen: ${uri}`, 'bad_client');
+        throw new AuthError(`The redirect address must be https: ${uri}`, 'bad_client');
       }
-      if (parsed.hash) throw new AuthError(`A cím nem tartalmazhat töredéket: ${uri}`, 'bad_client');
+      if (parsed.hash) throw new AuthError(`The address must not have a fragment: ${uri}`, 'bad_client');
     }
-    if (!['all', 'listed'].includes(access)) throw new AuthError('A hozzáférés: all vagy listed.', 'bad_client');
+    if (!['all', 'listed'].includes(access)) throw new AuthError('The access is all or listed.', 'bad_client');
   }
 
   /** A new client; the secret is returned once and never stored. */
   async clientAdd({ id, display, redirects, access = 'all', source = 'external' }) {
     this.#checkClient({ id, display, redirects, access });
-    if (await this.auth.getClient(id)) throw new AuthError('Ilyen azonosítójú kliens már van.', 'exists');
+    if (await this.auth.getClient(id)) throw new AuthError('A client with this id already exists.', 'exists');
     const secret = randomToken();
     await this.pool.query(
       `INSERT INTO clients (id, display_name, secret_hash, redirect_uris, access, source, created_at)
@@ -212,7 +212,7 @@ export class Admin {
     const current = await this.auth.getClient(id);
     if (!current) return { ...(await this.clientAdd({ id, display, redirects, access, source })), created: true };
     if (current.source !== source) {
-      throw new AuthError(`A(z) ${id} azonosítójú kliens már létezik (${current.source}).`, 'exists');
+      throw new AuthError(`The client ${id} already exists (${current.source}).`, 'exists');
     }
     const secret = newSecret || current.disabled_at ? randomToken() : null;
     await this.pool.query(
