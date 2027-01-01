@@ -27,6 +27,10 @@ support is now the first module. The major version says so, and it moves togethe
   continues, and the modules clean up (the database module dumps, then drops the database and
   role). `--final-backup DIR`, `--delete-images`, `--dry-run`.
 - `installer status` has a *Modules* block, `installer updates` lists module updates.
+- An unknown command (`installer database status` before the module is installed, or a typo)
+  says whether a module of that name exists, prints the install command and suggests the closest
+  module or command. The interactive install of the database module asks for the image when no
+  Postgres container runs.
 - The repository is organised as `core/`, `modules/<name>/` and `testsupport/`; releases of the
   core stay `vX.Y.Z`, a module's are `<name>-vX.Y.Z` (`module-release.yml`).
 - Upgrade: `installer self-update`, then `installer modules install database` (the existing

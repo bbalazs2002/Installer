@@ -207,7 +207,7 @@ operations; the difference is only who answers the questions. There is no `--yes
 | `installer modules update <name>\|--all [--yes]` | update a module (lists what it interrupts; the old release is put back on failure) |
 | `installer modules remove <name> [--purge] [--final-backup DIR] --confirm <name>` | remove a module (refused while something uses it; its data stays unless `--purge`) |
 | `installer database status [--json]` | the state of the shared Postgres container (read-only) |
-| `installer database reconfigure [--port N] [--confirm RECREATE]` | apply the container's definition again (e.g. another localhost port) |
+| `installer database reconfigure [--port N]` | apply the container's definition again (e.g. another localhost port) |
 | `installer database start\|restart` / `stop --confirm STOP` | control the container |
 | `installer database migrate-data [--confirm MIGRATE]` | move the server's data into `database/data` (dump, stop, copy, start; the old volume stays) |
 | `installer database viewer-password [--rotate]` | print (or renew) the password of the outside login |
@@ -216,6 +216,12 @@ operations; the difference is only who answers the questions. There is no `--yes
 The commands of a module are `installer <module> <command>`; they exist once the module is
 installed (`installer <module> --help` lists them). The names of the core's own commands cannot be
 used by a module. The old `installer db ...` commands are gone: there is no alias.
+
+A word that is not a command is explained: if it is the name of a module that exists but is not
+installed (for example `installer database status` before `modules install database`), the
+message says so and prints the command that installs it; a typo (`installer databse`) gets the
+closest module or command as a suggestion. The list of modules is read from GitHub only for
+such a word; without a token or a connection the message says that it could not be read.
 
 Exit codes: `0` success, `1` failure, `2` cancelled by the user, `3` a prerequisite is missing,
 `4` a person has to decide (a command that runs unattended stopped before changing anything).
@@ -300,11 +306,13 @@ the installer only *used* a container somebody had started by hand; since 0.5 it
   `pg_dumpall` is saved in `database/dumps/`, then the container is stopped, renamed
   `<name>-replaced-<time>` (kept, stopped, so it can be started again; remove it yourself when all
   is well) and recreated with the **same data**. The applications lose their connection for a
-  moment. It needs the typed word `RECREATE` (menu, or `--confirm RECREATE`). If the new
-  container does not start, the old one is started again. With no Postgres container at all,
-  `--image postgres:16` creates a new one (data in `database/data`, network
-  `shared-infra`); the image must be on the server, or `--pull-image` downloads it (the only image
-  the installer ever pulls).
+  moment. It needs the typed word `RECREATE` (menu, or `modules install database --confirm
+  RECREATE`). If the new container does not start, the old one is started again. With no Postgres
+  container at all, a new one is created (data in `database/data`, network `shared-infra`): the
+  menu asks for the image (default `postgres:17-alpine`) and whether to download it, a script
+  passes `--image postgres:16` and, if the image is not on the server, `--pull-image` (the only
+  image the installer ever pulls). `--container NAME` picks which running container to take over
+  and `--port N` the localhost port.
 - **Where the data lives.** In the installer's folder: `database/data/pgdata` (the server's
   files are one level below the mounted directory, so the `lost+found` of a mounted disk does not
   bother `initdb`). `database/data` may be a link or a mount point you made by hand, so the
