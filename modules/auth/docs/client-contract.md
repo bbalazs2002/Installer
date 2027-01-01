@@ -12,10 +12,18 @@ rest over HTTP. The flow is OAuth 2.0 authorization code with PKCE (S256), made 
     "required": true,
     "description": "Investment",
     "callbackPath": "/auth/callback",
-    "access": "all"
+    "logoutPath": "/",
+    "access": "all",
+    "branding": { "tagline": { "en": "Your money", "hu": "A pénzed" }, "defaultLanguage": "hu" }
   }
 }
 ```
+
+`logoutPath` (default `/`) is where the service may send people back after a sign-out the
+application started (step 5). `branding` is optional: `tagline` (per language, `en` and `hu`),
+`defaultLanguage` (`en` or `hu`) and `homepage` are applied when the application is installed;
+the style sheet and the logo are set with `installer auth client brand` (see
+[theming](theming.md)).
 
 `access: "listed"` lets only the accounts a maintainer lists (`installer auth access grant`) use
 the application. `env` may rename the variables: `{"clientId": "MY_CLIENT_ID"}`.
@@ -65,8 +73,18 @@ networks:
    `expired`. When it is not active, end your own session. A person who signs out of the service
    (or one device) is signed out of your application at the next check, so that is the longest
    delay. A session that is checked also keeps the person's browser login alive.
-5. **Sign out.** `POST /api/v1/session/end` with `{"sid": "…"}` ends the application's session
-   only. Sending the browser to `AUTH_PUBLIC_URL/profile` lets the person sign out everywhere.
+5. **Sign out.** Two ways, and they do different things:
+   - `POST /api/v1/session/end` with `{"sid": "…"}` ends the application's own session only (the
+     person stays signed in to the service and to the other applications).
+   - Sending the browser to
+     `AUTH_PUBLIC_URL/logout?client_id=…&redirect_uri=…&state=…` signs the person out of the
+     service on **this device**, which ends the sessions of every application there (other devices
+     are left alone), and redirects to `redirect_uri` with your `state`. The address must be one
+     registered for the client: the application's public address plus `logoutPath`. Anything else
+     shows the "signed out" page and redirects nowhere. Also end your own session before you
+     redirect.
+   Sending the browser to `AUTH_PUBLIC_URL/profile` lets the person manage devices and sign out
+   everywhere.
 
 Errors of the client itself are `401` (`invalid_client`); five wrong secrets in a row lock the
 client for 15 minutes. The secret is only ever sent from the application's server to

@@ -27,7 +27,7 @@ describe('languages', () => {
     const auth = fs.readFileSync(here('auth.js'), 'utf8');
     for (const m of auth.matchAll(/error: '((?:[^'\\]|\\.)*)'/g)) if (!(m[1] in hungarian)) missing.push(m[1]);
     // Codes and messages of the JSON API are for programs, not for a visitor.
-    const forPrograms = new Set(['invalid_grant', 'Invalid JSON.']);
+    const forPrograms = new Set(['invalid_grant', 'Invalid JSON.', 'There is no such client.']);
     assert.deepEqual(missing.filter((text) => !forPrograms.has(text)), []);
   });
 

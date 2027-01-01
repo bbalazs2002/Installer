@@ -379,6 +379,16 @@ server); its database (`installer_auth`) is created by the `database` module.
   registers one the installer does not manage (its secret is printed once, or written with
   `--secret-file PATH [--secret-owner USER]` into a file of mode 600; changing the owner needs
   root, otherwise the command says which `sudo chown` to run).
+- **Look of an application.** The sign-in and registration pages of an application can wear its
+  own style sheet, logo and fonts: `installer auth client brand <client> --dir FOLDER --logo
+  logo.svg` (also `--check`, `--show`, `--reset`, `--base none`, `--tagline-en/-hu`,
+  `--default-language`, `--homepage`). The pages are English, with a switch to Hungarian; an
+  application may make Hungarian its default. `installer auth user add --app <client>` makes an
+  invite whose registration pages wear that application's look. The ids and classes, the page
+  list and a sample sheet are in [theming](modules/auth/docs/theming.md). An application can also
+  sign a person out of the device with `/logout?client_id=…&redirect_uri=…` (see the client
+  contract); `installer auth client logout-redirect <client> ADDRESS...` sets the addresses it
+  may send people to.
 - **Backups and updates.** `installer auth backup` dumps the database; an update dumps it first.
   `installer auth restore SET --confirm installer_auth` brings a dump back. There is no `rollback`
   command: a failed update puts the old release back on its own.

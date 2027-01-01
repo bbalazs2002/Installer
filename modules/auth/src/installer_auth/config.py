@@ -43,7 +43,11 @@ ENV_KEYS = {
     "clientSecret": "AUTH_CLIENT_SECRET",
     "redirectUri": "AUTH_REDIRECT_URI",
 }
-_AUTH_KEYS = {"required", "description", "callbackPath", "access", "env"}
+_AUTH_KEYS = {"required", "description", "callbackPath", "logoutPath", "access", "env", "branding"}
+# What ``modules.auth.branding`` of ``deploy.json`` may say. The files of a look (style sheet, logo)
+# are not here: they are given with ``installer auth client brand`` (see docs/theming.md).
+_BRANDING_KEYS = {"tagline", "defaultLanguage", "homepage"}
+BRAND_LANGUAGES = ("en", "hu")
 
 # Settings a maintainer may change (``installer auth config set``): name -> (check, meaning).
 SETTINGS: dict[str, str] = {
@@ -78,6 +82,8 @@ class AuthSpec:
     callback_path: str
     access: str
     names: Mapping[str, str] = field(default_factory=lambda: dict(ENV_KEYS))
+    logout_path: str = "/"
+    branding: Mapping[str, Any] = field(default_factory=dict)
 
     def name(self, key: str) -> str:
         return self.names[key]
@@ -125,7 +131,55 @@ def parse_auth_spec(raw: Mapping[str, Any], app: str) -> AuthSpec:
         names[key] = value
     if len(set(names.values())) != len(names):
         raise ModuleError("modules.auth.env gives two variables the same name.")
-    return AuthSpec(description=description, callback_path=path, access=access, names=names)
+    logout_path = raw.get("logoutPath", "/")
+    if not isinstance(logout_path, str) or not re.match(r"^/[A-Za-z0-9._~/%-]*$", logout_path):
+        raise ModuleError("modules.auth.logoutPath must be a path like / or /signed-out.")
+    return AuthSpec(
+        description=description,
+        callback_path=path,
+        access=access,
+        names=names,
+        logout_path=logout_path,
+        branding=parse_branding(raw.get("branding", {})),
+    )
+
+
+def parse_branding(raw: Any) -> dict[str, Any]:
+    """The settings of ``modules.auth.branding`` (the node service checks them again)."""
+    if not isinstance(raw, dict):
+        raise ModuleError("modules.auth.branding must be an object.")
+    unknown = sorted(set(raw) - _BRANDING_KEYS)
+    if unknown:
+        hint = (
+            " The style sheet and the logo are given with: installer auth client brand"
+            if {"dir", "logo", "base", "css"} & set(unknown)
+            else ""
+        )
+        raise ModuleError(
+            "modules.auth.branding: unknown field(s): " + ", ".join(unknown) + "." + hint
+        )
+    out: dict[str, Any] = {}
+    if "tagline" in raw:
+        tagline = raw["tagline"]
+        if not isinstance(tagline, dict) or not set(tagline) <= set(BRAND_LANGUAGES):
+            raise ModuleError(
+                'modules.auth.branding.tagline must be like {"en": "...", "hu": "..."}.'
+            )
+        for lang, text in tagline.items():
+            if not isinstance(text, str) or len(text) > 120 or "\n" in text:
+                raise ModuleError(
+                    f"modules.auth.branding.tagline.{lang} must be one line of at most 120 characters."
+                )
+        out["tagline"] = dict(tagline)
+    if "defaultLanguage" in raw:
+        if raw["defaultLanguage"] not in BRAND_LANGUAGES:
+            raise ModuleError("modules.auth.branding.defaultLanguage must be 'en' or 'hu'.")
+        out["defaultLanguage"] = raw["defaultLanguage"]
+    if "homepage" in raw:
+        if not isinstance(raw["homepage"], str):
+            raise ModuleError("modules.auth.branding.homepage must be an address.")
+        out["homepage"] = check_url(raw["homepage"], "modules.auth.branding.homepage")
+    return out
 
 
 # ------------------------------------------------------------------------------ the state

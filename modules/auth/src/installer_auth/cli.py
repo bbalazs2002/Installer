@@ -15,6 +15,7 @@ from installer.modulecontract import ModuleContext, ModuleError
 
 from .config import DB_NAME, SETTINGS
 from .service import AuthService
+from .theme import read_theme
 
 EMAIL = ["--email"]
 
@@ -50,6 +51,11 @@ def register(subparsers: Any) -> None:
     add.add_argument("--email", required=True)
     add.add_argument("--name", required=True)
     add.add_argument("--admin", action="store_true", help="an administrator of the service")
+    add.add_argument(
+        "--app",
+        metavar="CLIENT",
+        help="the application the person registers for (the setup page wears its look)",
+    )
     user.add_parser("list", help="list the accounts")
     for name, text in (
         ("show", "details of an account"),
@@ -64,6 +70,7 @@ def register(subparsers: Any) -> None:
     reset.add_argument("email")
     reset.add_argument("--password", action="store_true", help="only the password")
     reset.add_argument("--totp", action="store_true", help="only the authenticator")
+    reset.add_argument("--app", metavar="CLIENT", help="the application whose look the page wears")
 
     access = subparsers.add_parser(
         "access", help="who may use a client with access 'listed'"
@@ -83,6 +90,13 @@ def register(subparsers: Any) -> None:
         "--redirect", action="append", required=True, help="a callback address (repeatable)"
     )
     cadd.add_argument("--access", choices=("all", "listed"), default="all")
+    cadd.add_argument(
+        "--logout-redirect",
+        action="append",
+        default=[],
+        metavar="ADDRESS",
+        help="where the application may send people after a sign-out (repeatable)",
+    )
     _secret_options(cadd)
     client.add_parser("list", help="list the clients")
     for name, text in (
@@ -91,6 +105,34 @@ def register(subparsers: Any) -> None:
     ):
         item = client.add_parser(name, help=text)
         item.add_argument("id")
+    clogout = client.add_parser(
+        "logout-redirect",
+        help="set the addresses an application may send people to after a sign-out",
+    )
+    clogout.add_argument("id")
+    clogout.add_argument("addresses", nargs="*", metavar="ADDRESS", help="none removes them all")
+    cbrand = client.add_parser(
+        "brand", help="the look of an application's sign-in and registration pages"
+    )
+    cbrand.add_argument("id")
+    cbrand.add_argument(
+        "--dir",
+        metavar="FOLDER",
+        help="a folder with style.css and the files it uses (replaces all)",
+    )
+    cbrand.add_argument(
+        "--logo", metavar="FILE", help="the logo: a file of the folder, e.g. logo.svg"
+    )
+    cbrand.add_argument(
+        "--base", choices=("default", "none"), help="none: the style sheet replaces the default one"
+    )
+    cbrand.add_argument("--tagline-en", metavar="TEXT")
+    cbrand.add_argument("--tagline-hu", metavar="TEXT")
+    cbrand.add_argument("--default-language", choices=("en", "hu"))
+    cbrand.add_argument("--homepage", metavar="ADDRESS", help="where the registration leads to")
+    cbrand.add_argument("--show", action="store_true", help="show what is set")
+    cbrand.add_argument("--check", action="store_true", help="only check, store nothing")
+    cbrand.add_argument("--reset", action="store_true", help="remove the look (the default one)")
     crot = client.add_parser("rotate", help="a new secret for a client")
     crot.add_argument("id")
     _secret_options(crot)
@@ -229,6 +271,7 @@ def _user(service: AuthService, action: str, args: argparse.Namespace) -> None:
             "--name",
             args.name,
             *(["--admin"] if args.admin else []),
+            *(["--app", args.app] if args.app else []),
         )
         _link(
             made,
@@ -257,6 +300,8 @@ def _user(service: AuthService, action: str, args: argparse.Namespace) -> None:
         )
     elif action == "reset":
         extra = [f for f, on in (("--password", args.password), ("--totp", args.totp)) if on]
+        if args.app:
+            extra += ["--app", args.app]
         _link(
             service.admin("user", "reset", "--email", args.email, *extra),
             "All browser logins of the account ended. The new link:",
@@ -269,6 +314,7 @@ def _user(service: AuthService, action: str, args: argparse.Namespace) -> None:
 def _client(service: AuthService, action: str, args: argparse.Namespace) -> None:
     if action == "add":
         redirects = [x for r in args.redirect for x in ("--redirect", r)]
+        redirects += [x for r in args.logout_redirect for x in ("--logout-redirect", r)]
         made = service.admin(
             "client",
             "add",
@@ -281,6 +327,12 @@ def _client(service: AuthService, action: str, args: argparse.Namespace) -> None
             *redirects,
         )
         _deliver(args, made)
+    elif action == "logout-redirect":
+        addresses = [x for a in args.addresses for x in ("--logout-redirect", a)]
+        service.admin("client", "logout-set", "--id", args.id, *addresses)
+        print(f"The sign-out addresses of {args.id}: {', '.join(args.addresses) or '(none)'}")
+    elif action == "brand":
+        _brand(service, args)
     elif action == "rotate":
         _deliver(args, service.admin("client", "rotate", "--id", args.id))
     elif action == "list":
@@ -298,6 +350,49 @@ def _client(service: AuthService, action: str, args: argparse.Namespace) -> None
     else:
         service.admin("client", "remove", "--id", args.id)
         print(f"The client {args.id} and its links were removed.")
+
+
+def _brand(service: AuthService, args: argparse.Namespace) -> None:
+    """``installer auth client brand``: show, check, set or reset a look."""
+    if args.reset:
+        service.admin("client", "brand-reset", "--id", args.id)
+        print(f"The look of {args.id} was removed; its pages are the default ones again.")
+        return
+    meta: dict[str, Any] = {}
+    if args.logo:
+        meta["logo"] = args.logo
+    if args.base:
+        meta["base"] = args.base
+    tagline = {
+        lang: text for lang, text in (("en", args.tagline_en), ("hu", args.tagline_hu)) if text
+    }
+    if tagline:
+        meta["tagline"] = tagline
+    if args.default_language:
+        meta["defaultLanguage"] = args.default_language
+    if args.homepage:
+        meta["homepage"] = args.homepage
+    if args.show or not (args.dir or meta):
+        print(
+            json.dumps(
+                service.admin("client", "brand-show", "--id", args.id)["brand"],
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return
+    work: dict[str, Any] = {"meta": meta}
+    if args.dir:
+        work["files"] = read_theme(Path(args.dir))
+        work["replaceFiles"] = True
+    if args.check:
+        checked = service.admin("client", "brand-check", stdin=work)
+        print(f"Fine: {checked['files']} file(s), {checked['bytes']} bytes. Nothing was stored.")
+        return
+    made = service.admin("client", "brand-set", "--id", args.id, stdin=work)["brand"]
+    print(
+        f"The look of {args.id} is set (version {made['version']}, {len(made['files'])} file(s))."
+    )
 
 
 def _config(service: AuthService, assignments: list[str]) -> None:

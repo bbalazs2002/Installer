@@ -5,6 +5,7 @@
 import { transaction } from './db.js';
 import { AuthError, normalizeEmail } from './auth.js';
 import { randomToken, sha256 } from './crypto.js';
+import { checkFiles, checkMeta } from './brand.js';
 import { VERSION } from './config.js';
 
 const CLIENT_ID = /^[a-z][a-z0-9-]{0,40}$/;
@@ -56,8 +57,14 @@ export class Admin {
 
   // -------------------------------------------------------------------------------- users
 
-  async userAdd({ email, name, admin = false }) {
-    const made = await this.auth.createUser({ email, name, isAdmin: admin });
+  /** The client an invite or a reset belongs to (it decides how the setup page looks). */
+  async #app(id) {
+    if (!id) return null;
+    return (await this.#client(id)).id;
+  }
+
+  async userAdd({ email, name, admin = false, app = null }) {
+    const made = await this.auth.createUser({ email, name, isAdmin: admin, clientId: await this.#app(app) });
     return {
       user: { id: made.user.id, email: made.user.email },
       link: made.link,
@@ -116,7 +123,7 @@ export class Admin {
     };
   }
 
-  async userReset({ email, password = false, totp = false }) {
+  async userReset({ email, password = false, totp = false, app = null }) {
     const user = await this.#user(email);
     const both = !password && !totp;
     await this.auth.revokeAllOfUser(user.id, 'device_logout');
@@ -124,6 +131,7 @@ export class Admin {
       purpose: 'reset',
       resetPassword: both || password,
       resetTotp: both || totp,
+      clientId: await this.#app(app),
     });
     await this.auth.event(user.id, 'reset_issued');
     return { link: made.link, expiresAt: iso(made.expiresAt) };
@@ -169,11 +177,8 @@ export class Admin {
 
   // ------------------------------------------------------------------------------- clients
 
-  #checkClient({ id, display, redirects, access }) {
-    if (!CLIENT_ID.test(id ?? '')) throw new AuthError('The client id: lower-case letters, digits and hyphens.', 'bad_client');
-    if (!display) throw new AuthError('The display name is required.', 'bad_client');
-    if (!redirects?.length) throw new AuthError('At least one redirect address is needed.', 'bad_client');
-    for (const uri of redirects) {
+  #checkAddresses(list, what) {
+    for (const uri of list) {
       let parsed;
       try {
         parsed = new URL(uri);
@@ -182,22 +187,30 @@ export class Admin {
       }
       const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
       if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) {
-        throw new AuthError(`The redirect address must be https: ${uri}`, 'bad_client');
+        throw new AuthError(`The ${what} address must be https: ${uri}`, 'bad_client');
       }
       if (parsed.hash) throw new AuthError(`The address must not have a fragment: ${uri}`, 'bad_client');
     }
+  }
+
+  #checkClient({ id, display, redirects, access, logoutRedirects = [] }) {
+    if (!CLIENT_ID.test(id ?? '')) throw new AuthError('The client id: lower-case letters, digits and hyphens.', 'bad_client');
+    if (!display) throw new AuthError('The display name is required.', 'bad_client');
+    if (!redirects?.length) throw new AuthError('At least one redirect address is needed.', 'bad_client');
+    this.#checkAddresses(redirects, 'redirect');
+    this.#checkAddresses(logoutRedirects, 'sign-out');
     if (!['all', 'listed'].includes(access)) throw new AuthError('The access is all or listed.', 'bad_client');
   }
 
   /** A new client; the secret is returned once and never stored. */
-  async clientAdd({ id, display, redirects, access = 'all', source = 'external' }) {
-    this.#checkClient({ id, display, redirects, access });
+  async clientAdd({ id, display, redirects, access = 'all', source = 'external', logoutRedirects = [] }) {
+    this.#checkClient({ id, display, redirects, access, logoutRedirects });
     if (await this.auth.getClient(id)) throw new AuthError('A client with this id already exists.', 'exists');
     const secret = randomToken();
     await this.pool.query(
-      `INSERT INTO clients (id, display_name, secret_hash, redirect_uris, access, source, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [id, display, sha256(secret), redirects, access, source, this.auth.now()],
+      `INSERT INTO clients (id, display_name, secret_hash, redirect_uris, access, source, created_at, logout_redirect_uris)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [id, display, sha256(secret), redirects, access, source, this.auth.now(), logoutRedirects],
     );
     return { id, secret };
   }
@@ -207,19 +220,22 @@ export class Admin {
    * secret is issued when the client is new, was disabled (the application was removed with its
    * data kept), or ``newSecret`` asks for one. A client of another source is never taken over.
    */
-  async clientUpsert({ id, display, redirects, access = 'all', source, newSecret = false }) {
-    this.#checkClient({ id, display, redirects, access });
+  async clientUpsert({ id, display, redirects, access = 'all', source, newSecret = false, logoutRedirects = null }) {
+    this.#checkClient({ id, display, redirects, access, logoutRedirects: logoutRedirects ?? [] });
     const current = await this.auth.getClient(id);
-    if (!current) return { ...(await this.clientAdd({ id, display, redirects, access, source })), created: true };
+    if (!current) {
+      return { ...(await this.clientAdd({ id, display, redirects, access, source, logoutRedirects: logoutRedirects ?? [] })), created: true };
+    }
     if (current.source !== source) {
       throw new AuthError(`The client ${id} already exists (${current.source}).`, 'exists');
     }
     const secret = newSecret || current.disabled_at ? randomToken() : null;
     await this.pool.query(
       `UPDATE clients SET display_name = $2, redirect_uris = $3, access = $4, disabled_at = NULL,
-              secret_hash = COALESCE($5, secret_hash), failed_count = 0, locked_until = NULL
+              secret_hash = COALESCE($5, secret_hash), failed_count = 0, locked_until = NULL,
+              logout_redirect_uris = COALESCE($6, logout_redirect_uris)
         WHERE id = $1`,
-      [id, display, redirects, access, secret ? sha256(secret) : null],
+      [id, display, redirects, access, secret ? sha256(secret) : null, logoutRedirects],
     );
     return { id, secret, created: false };
   }
@@ -247,6 +263,8 @@ export class Admin {
       id: c.id,
       display: c.display_name,
       redirects: c.redirect_uris,
+      logoutRedirects: c.logout_redirect_uris,
+      styled: Boolean(c.brand?.styled),
       access: c.access,
       source: c.source,
       disabled: Boolean(c.disabled_at),
@@ -289,6 +307,56 @@ export class Admin {
       );
       await db.query('DELETE FROM clients WHERE id = $1', [id]);
     });
+    return {};
+  }
+
+  /** The addresses an application may send people to after a sign-out (replaces the list). */
+  async clientLogoutSet({ id, logoutRedirects }) {
+    await this.#client(id);
+    this.#checkAddresses(logoutRedirects ?? [], 'sign-out');
+    await this.pool.query('UPDATE clients SET logout_redirect_uris = $2 WHERE id = $1', [id, logoutRedirects ?? []]);
+    return { logoutRedirects: logoutRedirects ?? [] };
+  }
+
+  // -------------------------------------------------------------------------------- brand
+
+  /** ``input``: ``{ meta, files: { path: base64 }, replaceFiles }`` (what the installer sends on stdin). */
+  #brandInput(input) {
+    const given = input && typeof input === 'object' ? input : {};
+    const files = Object.entries(given.files ?? {}).map(([path, text]) => ({
+      path,
+      data: Buffer.from(String(text), 'base64'),
+    }));
+    return { meta: given.meta ?? {}, files, replaceFiles: Boolean(given.replaceFiles) };
+  }
+
+  async clientBrandSet({ id, input }) {
+    await this.#client(id);
+    const work = this.#brandInput(input);
+    const made = await this.auth.setBrand(id, work);
+    return { brand: { ...made.meta, files: made.files.map((f) => ({ path: f.path, bytes: f.bytes })) } };
+  }
+
+  /** Checks a look without storing it (the installer's ``--check``). */
+  async brandCheck({ input }) {
+    const work = this.#brandInput(input);
+    const files = checkFiles(work.files);
+    checkMeta(work.meta, files);
+    if (files.length && !files.some((f) => f.path === 'style.css')) {
+      throw new AuthError('The files need a style.css.', 'bad_brand');
+    }
+    return { files: files.length, bytes: files.reduce((n, f) => n + f.data.length, 0) };
+  }
+
+  async clientBrandShow({ id }) {
+    const client = await this.#client(id);
+    const files = await this.auth.brandFiles(id);
+    return { brand: { ...(client.brand ?? {}), files: files.map((f) => ({ path: f.path, bytes: Number(f.bytes) })) } };
+  }
+
+  async clientBrandReset({ id }) {
+    await this.#client(id);
+    await this.auth.resetBrand(id);
     return {};
   }
 

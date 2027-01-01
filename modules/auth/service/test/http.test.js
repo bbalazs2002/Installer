@@ -1,57 +1,13 @@
 import assert from 'node:assert/strict';
-import net from 'node:net';
 import { after, before, describe, test } from 'node:test';
 import { start } from '../src/main.js';
-import { basic, currentCode, haveDatabase, makeWorld, PASSWORD, pkcePair, readyUser } from './helpers.js';
+import { Browser, basic, currentCode, freePort, haveDatabase, makeWorld, PASSWORD, pkcePair, readyUser } from './helpers.js';
 
 const skip = !haveDatabase && 'TEST_DATABASE_URL is not set';
 let world;
 let running;
 let ui;
 let api;
-
-function freePort() {
-  return new Promise((resolve) => {
-    const server = net.createServer();
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
-  });
-}
-
-class Browser {
-  jar = {};
-
-  async go(base, path, { method = 'GET', form, json, headers = {} } = {}) {
-    const init = { method, redirect: 'manual', headers: { ...headers } };
-    if (Object.keys(this.jar).length) {
-      init.headers.cookie = Object.entries(this.jar).map(([k, v]) => `${k}=${v}`).join('; ');
-    }
-    if (form) {
-      init.headers['content-type'] = 'application/x-www-form-urlencoded';
-      init.body = new URLSearchParams(form).toString();
-    }
-    if (json) {
-      init.headers['content-type'] = 'application/json';
-      init.body = JSON.stringify(json);
-    }
-    const response = await fetch(`${base}${path}`, init);
-    for (const line of response.headers.getSetCookie()) {
-      const [pair] = line.split(';');
-      const at = pair.indexOf('=');
-      const name = pair.slice(0, at);
-      const value = decodeURIComponent(pair.slice(at + 1));
-      if (/Max-Age=0/i.test(line)) delete this.jar[name];
-      else this.jar[name] = value;
-    }
-    return response;
-  }
-
-  get csrf() {
-    return this.jar['csrf'];
-  }
-}
 
 before(async () => {
   if (!haveDatabase) return;
@@ -236,7 +192,7 @@ describe('http', { skip }, () => {
       form: { _csrf: b.csrf, password: PASSWORD, password2: PASSWORD, secret, tag, code: totpCode(secret, totpStep()) },
     });
     assert.equal(r.status, 200);
-    assert.equal((await r.text()).match(/<code>/g).length, 10);
+    assert.equal((await r.text()).match(/<code class="code">/g).length, 10);
     r = await b.go(ui, path);
     assert.equal(r.status, 404, 'the link is used up');
   });
@@ -254,13 +210,13 @@ describe('http', { skip }, () => {
     const b = new Browser();
     let text = await (await b.go(ui, '/login')).text();
     assert.match(text, /<html lang="en">/);
-    assert.match(text, /<h1>Sign in<\/h1>/);
+    assert.match(text, /<h1 id="page-title" class="page-title">Sign in<\/h1>/);
     const switched = await b.go(ui, '/lang/hu?next=%2Flogin');
     assert.equal(switched.status, 303);
     assert.equal(switched.headers.get('location'), '/login');
     text = await (await b.go(ui, '/login')).text();
     assert.match(text, /<html lang="hu">/);
-    assert.match(text, /<h1>Belépés<\/h1>/);
+    assert.match(text, /<h1 id="page-title" class="page-title">Belépés<\/h1>/);
     assert.equal((await b.go(ui, '/lang/xx')).status, 404);
     assert.equal((await b.go(ui, '/lang/en?next=%2F%2Fevil.example.test')).headers.get('location'), '/profile');
   });

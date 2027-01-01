@@ -181,9 +181,18 @@ class AuthService:
         except Exception:  # noqa: BLE001 - not there means not running
             return False
 
-    def admin(self, *args: str) -> dict[str, Any]:
-        """``docker exec installer-auth node bin/admin.js ...``: the JSON it prints."""
-        result = self.ctx.docker.exec(CONTAINER, ["node", "bin/admin.js", *args], timeout=60)
+    def admin(self, *args: str, stdin: dict[str, Any] | None = None) -> dict[str, Any]:
+        """``docker exec installer-auth node bin/admin.js ...``: the JSON it prints.
+
+        ``stdin`` is sent as JSON on the standard input (files of a look travel this way, never
+        as arguments).
+        """
+        command = ["node", "bin/admin.js", *args]
+        payload = None
+        if stdin is not None:
+            command.append("--stdin")
+            payload = json.dumps(stdin).encode("utf-8")
+        result = self.ctx.docker.exec(CONTAINER, command, stdin=payload, timeout=120)
         lines = [ln for ln in result.stdout.decode("utf-8", "replace").splitlines() if ln.strip()]
         try:
             data = json.loads(lines[-1]) if lines else None

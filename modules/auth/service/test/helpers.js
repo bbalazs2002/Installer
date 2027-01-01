@@ -3,6 +3,7 @@
 // without it the tests that need a database are skipped.
 
 import crypto from 'node:crypto';
+import net from 'node:net';
 import pg from 'pg';
 import { Admin } from '../src/admin.js';
 import { Auth } from '../src/auth.js';
@@ -110,3 +111,47 @@ export function pkcePair() {
 export function basic(id, secret) {
   return `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}`;
 }
+
+export function freePort() {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+export class Browser {
+  jar = {};
+
+  async go(base, path, { method = 'GET', form, json, headers = {} } = {}) {
+    const init = { method, redirect: 'manual', headers: { ...headers } };
+    if (Object.keys(this.jar).length) {
+      init.headers.cookie = Object.entries(this.jar).map(([k, v]) => `${k}=${v}`).join('; ');
+    }
+    if (form) {
+      init.headers['content-type'] = 'application/x-www-form-urlencoded';
+      init.body = new URLSearchParams(form).toString();
+    }
+    if (json) {
+      init.headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(json);
+    }
+    const response = await fetch(`${base}${path}`, init);
+    for (const line of response.headers.getSetCookie()) {
+      const [pair] = line.split(';');
+      const at = pair.indexOf('=');
+      const name = pair.slice(0, at);
+      const value = decodeURIComponent(pair.slice(at + 1));
+      if (/Max-Age=0/i.test(line)) delete this.jar[name];
+      else this.jar[name] = value;
+    }
+    return response;
+  }
+
+  get csrf() {
+    return this.jar['csrf'];
+  }
+}
+

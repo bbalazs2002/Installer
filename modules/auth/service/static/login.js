@@ -4,11 +4,11 @@
 (function () {
   var form = document.getElementById('login-form');
   if (!form) return;
-  var one = document.getElementById('card-1');
-  var two = document.getElementById('card-2');
-  var next = document.getElementById('next-button');
-  var back = document.getElementById('back-button');
-  var error = document.getElementById('check-error');
+  var one = document.getElementById('login-step-password');
+  var two = document.getElementById('login-step-code');
+  var next = document.getElementById('login-next');
+  var back = document.getElementById('login-back');
+  var error = document.getElementById('login-check-error');
   document.documentElement.classList.add('js');
 
   function show(card) {
@@ -34,7 +34,7 @@
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': form.elements._csrf.value },
       credentials: 'same-origin',
-      body: JSON.stringify({ email: form.elements.email.value, password: form.elements.password.value }),
+      body: JSON.stringify({ email: form.elements.email.value, password: form.elements.password.value, next: form.elements.next.value }),
     })
       .then(function (response) { return response.json(); })
       .then(function (result) {

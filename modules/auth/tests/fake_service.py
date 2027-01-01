@@ -14,7 +14,7 @@ from installer.docker import ExecResult
 def _opts(argv: list[str]) -> tuple[list[str], dict[str, Any]]:
     words: list[str] = []
     options: dict[str, Any] = {}
-    flags = {"admin", "password", "totp", "new-secret"}
+    flags = {"admin", "password", "totp", "new-secret", "stdin", "check", "show", "reset"}
     i = 0
     while i < len(argv):
         word = argv[i]
@@ -22,9 +22,9 @@ def _opts(argv: list[str]) -> tuple[list[str], dict[str, Any]]:
             words.append(word)
         elif word[2:] in flags:
             options[word[2:]] = True
-        elif word == "--redirect":
+        elif word in {"--redirect", "--logout-redirect"}:
             i += 1
-            options.setdefault("redirect", []).append(argv[i])
+            options.setdefault(word[2:], []).append(argv[i])
         else:
             i += 1
             options[word[2:]] = argv[i]
@@ -40,6 +40,9 @@ class FakeAuthService:
         self.down = False  # nothing answers
         self.counter = 0
         self.rotated = 0
+        self.brands: dict[str, dict[str, Any]] = {}
+        self.brand_files: dict[str, dict[str, str]] = {}
+        self.stdin_seen: list[dict[str, Any]] = []
 
     def __call__(self, record: ExecRecord) -> ExecResult | None:
         if record.args[:2] != ("node", "bin/admin.js"):
@@ -51,7 +54,10 @@ class FakeAuthService:
         words, o = _opts(argv)
         key = " ".join(words)
         try:
-            data = self.handle(key, o)
+            stdin = json.loads(record.stdin) if record.stdin else None
+            if stdin is not None:
+                self.stdin_seen.append(stdin)
+            data = self.handle(key, o, stdin)
         except KeyError as exc:
             data = {"ok": False, "error": f"no such thing: {exc}", "code": "missing"}
         return ExecResult(0 if data["ok"] else 1, (json.dumps(data) + "\n").encode())
@@ -60,7 +66,9 @@ class FakeAuthService:
         self.counter += 1
         return f"secret-{self.counter}"
 
-    def handle(self, key: str, o: dict[str, Any]) -> dict[str, Any]:
+    def handle(
+        self, key: str, o: dict[str, Any], stdin: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         if key == "status":
             return {
                 "ok": True, "version": "1.0.0", "users": len(self.users), "admins": 0,
@@ -72,6 +80,7 @@ class FakeAuthService:
                 "email": o["email"],
                 "name": o["name"],
                 "admin": bool(o.get("admin")),
+                "app": o.get("app"),
             }
             return {
                 "ok": True,
@@ -105,6 +114,7 @@ class FakeAuthService:
                 "access": o["access"],
                 "source": o["source"],
                 "disabled": False,
+                "logout": o.get("logout-redirect", (known or {}).get("logout", [])),
             }
             return {"ok": True, "id": o["id"], "secret": secret, "created": known is None}
         if key == "client add":
@@ -114,8 +124,34 @@ class FakeAuthService:
                 "access": o.get("access", "all"),
                 "source": "external",
                 "disabled": False,
+                "logout": o.get("logout-redirect", []),
             }
             return {"ok": True, "id": o["id"], "secret": self.secret()}
+        if key == "client logout-set":
+            self.clients[o["id"]]["logout"] = o.get("logout-redirect", [])
+            return {"ok": True, "logoutRedirects": self.clients[o["id"]]["logout"]}
+        if key == "client brand-set":
+            assert stdin is not None
+            _ = self.clients[o["id"]]
+            if stdin.get("replaceFiles"):
+                self.brand_files[o["id"]] = {}
+            self.brand_files.setdefault(o["id"], {}).update(stdin.get("files", {}))
+            self.brands.setdefault(o["id"], {}).update(stdin.get("meta", {}))
+            files = [{"path": p, "bytes": len(c)} for p, c in self.brand_files[o["id"]].items()]
+            return {
+                "ok": True,
+                "brand": {**self.brands[o["id"]], "version": "0123456789ab", "files": files},
+            }
+        if key == "client brand-show":
+            files = [{"path": p} for p in self.brand_files.get(o["id"], {})]
+            return {"ok": True, "brand": {**self.brands.get(o["id"], {}), "files": files}}
+        if key == "client brand-reset":
+            self.brands.pop(o["id"], None)
+            self.brand_files.pop(o["id"], None)
+            return {"ok": True}
+        if key == "client brand-check":
+            assert stdin is not None
+            return {"ok": True, "files": len(stdin.get("files", {})), "bytes": 1}
         if key == "client rotate":
             _ = self.clients[o["id"]]
             return {"ok": True, "id": o["id"], "secret": self.secret()}

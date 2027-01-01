@@ -2,6 +2,7 @@
 // applications make. Every function that needs the database takes it from ``this.pool``; time
 // comes from ``this.now()`` so that tests can move it.
 
+import { STYLE_FILE, checkFiles, checkMeta, versionOf } from './brand.js';
 import { transaction } from './db.js';
 import {
   matchTotp,
@@ -89,7 +90,7 @@ export class Auth {
   }
 
   /** A new account with an invite link (it holds neither a password nor a code yet). */
-  async createUser({ email, name, isAdmin = false }) {
+  async createUser({ email, name, isAdmin = false, clientId = null }) {
     const address = normalizeEmail(email);
     const display = String(name ?? '').trim();
     if (!display || display.length > 100) throw new AuthError('The name is required.', 'bad_name');
@@ -102,7 +103,7 @@ export class Auth {
         [address, display, isAdmin, this.now()],
         db,
       );
-      const setup = await this.issueSetupToken(user.id, { purpose: 'invite' }, db);
+      const setup = await this.issueSetupToken(user.id, { purpose: 'invite', clientId }, db);
       await this.event(user.id, 'user_created', {}, db);
       return { user, ...setup };
     });
@@ -110,15 +111,15 @@ export class Auth {
 
   async issueSetupToken(
     userId,
-    { purpose = 'reset', resetPassword = true, resetTotp = true } = {},
+    { purpose = 'reset', resetPassword = true, resetTotp = true, clientId = null } = {},
     client = this.pool,
   ) {
     const token = randomToken();
     const expiresAt = new Date(this.now().getTime() + this.config.inviteValidHours * 60 * MINUTE);
     await client.query(
-      `INSERT INTO setup_tokens (token_hash, user_id, purpose, reset_password, reset_totp, expires_at, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [sha256(token), userId, purpose, resetPassword, resetTotp, expiresAt, this.now()],
+      `INSERT INTO setup_tokens (token_hash, user_id, purpose, reset_password, reset_totp, expires_at, created_at, client_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [sha256(token), userId, purpose, resetPassword, resetTotp, expiresAt, this.now(), clientId],
     );
     return { token, expiresAt, link: `${this.config.publicUrl}/setup/${token}` };
   }
@@ -450,9 +451,11 @@ export class Auth {
     return devices.length;
   }
 
-  async logoutDevice(deviceId, userId, ip) {
+  /** Ends this device's session and every application session on it; ``clientId`` is the
+   *  application the person signed out from (for the record), if any. */
+  async logoutDevice(deviceId, userId, ip, clientId = null) {
     await this.#revokeUserSessions(userId, 'device_logout', { deviceId });
-    await this.event(userId, 'logout', { ip });
+    await this.event(userId, 'logout', { ip, clientId });
   }
 
   async logoutOtherDevices(userId, currentId, ip) {
@@ -513,6 +516,76 @@ export class Auth {
       await this.pool.query('UPDATE clients SET failed_count = 0 WHERE id = $1', [id]);
     }
     return client;
+  }
+
+  // --------------------------------------------------------------------------------- brand
+
+  /** The look of a client that may be shown: ``{ client, meta, version }``; ``null`` if there is
+   *  no such client or it is disabled. ``meta.files`` says whether a style sheet exists. */
+  async brandOf(clientId, db = this.pool) {
+    if (!clientId) return null;
+    const client = await this.getClient(clientId, db);
+    if (!client || client.disabled_at) return null;
+    const meta = client.brand ?? {};
+    return { client, meta, version: meta.version ?? '0', styled: Boolean(meta.styled) };
+  }
+
+  async brandFile(clientId, path) {
+    return this.one(
+      `SELECT f.content_type, f.body, f.sha256 FROM brand_files f JOIN clients c ON c.id = f.client_id
+        WHERE f.client_id = $1 AND f.path = $2 AND c.disabled_at IS NULL`,
+      [clientId, path],
+    );
+  }
+
+  async brandFiles(clientId, db = this.pool) {
+    return this.q('SELECT path, content_type, sha256, length(body) AS bytes FROM brand_files WHERE client_id = $1 ORDER BY path', [clientId], db);
+  }
+
+  /**
+   * Sets a client's look. ``meta`` holds the settings to change (see ``checkMeta``); ``files`` is
+   * ``[{ path, data }]``, added or replaced (all of them removed first with ``replaceFiles``).
+   * Everything is checked before anything is written.
+   */
+  async setBrand(clientId, { meta = {}, files = [], replaceFiles = false } = {}) {
+    const checked = checkFiles(files);
+    return transaction(this.pool, async (db) => {
+      const client = await this.one('SELECT * FROM clients WHERE id = $1 FOR UPDATE', [clientId], db);
+      if (!client) throw new AuthError('There is no such client.', 'no_client');
+      if (replaceFiles) await db.query('DELETE FROM brand_files WHERE client_id = $1', [clientId]);
+      for (const file of checked) {
+        await db.query(
+          `INSERT INTO brand_files (client_id, path, content_type, body, sha256) VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (client_id, path) DO UPDATE SET content_type = EXCLUDED.content_type, body = EXCLUDED.body, sha256 = EXCLUDED.sha256`,
+          [clientId, file.path, file.contentType, file.data, file.sha256],
+        );
+      }
+      const stored = await this.brandFiles(clientId, db);
+      const current = { ...(client.brand ?? {}) };
+      delete current.version;
+      delete current.styled;
+      const next = { ...current, ...checkMeta(meta, stored) };
+      if (next.logo && !stored.some((f) => f.path === next.logo)) {
+        throw new AuthError(`The logo file ${next.logo} is not among the files.`, 'bad_brand');
+      }
+      if (next.logo === null) delete next.logo;
+      if (next.homepage === null) delete next.homepage;
+      if (next.defaultLanguage === null) delete next.defaultLanguage;
+      if (stored.length && !stored.some((f) => f.path === STYLE_FILE)) {
+        throw new AuthError(`The files need a ${STYLE_FILE}.`, 'bad_brand');
+      }
+      next.styled = stored.some((f) => f.path === STYLE_FILE);
+      next.version = versionOf({ ...next, styled: undefined }, stored);
+      await db.query('UPDATE clients SET brand = $2 WHERE id = $1', [clientId, JSON.stringify(next)]);
+      return { meta: next, files: stored };
+    });
+  }
+
+  async resetBrand(clientId) {
+    await transaction(this.pool, async (db) => {
+      await db.query('DELETE FROM brand_files WHERE client_id = $1', [clientId]);
+      await db.query("UPDATE clients SET brand = '{}'::jsonb WHERE id = $1", [clientId]);
+    });
   }
 
   // ------------------------------------------------------------------------------ authorize
