@@ -131,6 +131,7 @@ class Context:
             port_in_use=self.port_in_use,
             ui=None if self.channel is not None else self.ui,
             options=self.module_options,
+            dependencies=lambda other: self.module_host().dependency(name, other),
         )
 
     def module_host(self) -> ModuleHost:

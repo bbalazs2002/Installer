@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.1.0
+
+Additions to the module contract, for modules that keep a service of their own and depend on
+other modules. They are additive: `MODULE_API` stays 1, and modules built for 1.0.0 work as they
+did.
+
+- **Modules reach their dependencies** through `ctx.dependency(name)`: the dependency's module,
+  version and context, and `handle.request(consumer, section)` to call its per-application hooks
+  (`provision`, `backup`, `deprovision`, ...) as a consumer, like an application does. Only what
+  the module declared in `dependsOn` is reachable.
+- **An update may bring a module the application did not use before.** The module's `precheck`
+  and `provision` run for it (its record is saved, its variables written, the plan shows the
+  step); the modules the installation already has are untouched. `provision` must be idempotent.
+- **`describe` is called** when the plan is made: the lines each module returns appear under the
+  plan's module steps (for a new installation, a module used for the first time, and for the
+  modules an update backs up), in `installer plan`, the menu and the rollback plan.
+- **`ready` is called** before every start of an application that uses the module (installation,
+  update, restart, a service start); a module that is not ready stops the start with its reason.
+- **`reconfigure` is called** when a person changes a module-owned variable that the module lists
+  in `editable_env_names` (`installer env set`, the menu); the module validates and decides what
+  is written. Variables of modules that list none stay read-only.
+
 ## 1.0.0
 
 **Breaking.** The installer is split into a *core* and downloadable *modules*; the database

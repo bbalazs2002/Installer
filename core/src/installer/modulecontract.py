@@ -232,6 +232,19 @@ class ModuleContext:
     port_in_use: Callable[[int], bool] | None = None
     ui: Any = None  # the interactive interface, ``None`` in a script
     options: argparse.Namespace | None = None  # the options of the current command
+    # Set by the core: resolves a declared dependency (see :meth:`dependency`).
+    dependencies: Callable[[str], DependencyHandle] | None = None
+
+    def dependency(self, name: str) -> DependencyHandle:
+        """A module this module declared in ``dependsOn`` (the only way modules talk).
+
+        The handle gives the dependency's loaded :class:`Module` and its own context. A module
+        a module did not declare, or one that is not installed in an acceptable version, raises
+        :class:`ModuleError`: what a module may rely on is exactly what its descriptor says.
+        """
+        if self.dependencies is None:
+            raise ModuleError(f"The module {self.name} cannot reach other modules here.")
+        return self.dependencies(name)
 
     @property
     def module_dir(self) -> Path:
@@ -262,6 +275,10 @@ class ModuleConfig(Protocol):
         """True when the module holds data the app's migrations act on (the database)."""
         ...
 
+    # Optional (read with ``getattr``, default: none): ``editable_env_names``, the variables of
+    # ``env_names`` that a person may change with ``installer env set``. Changing one calls the
+    # module's :meth:`Module.reconfigure`.
+
 
 @dataclass(frozen=True)
 class AppRequest:
@@ -279,6 +296,38 @@ class Provision:
 
     record: dict[str, Any]  # kept in the installation record; never a secret
     env: dict[str, str] = field(default_factory=dict)  # added to ``.env.production``
+
+
+@dataclass(frozen=True)
+class DependencyHandle:
+    """A declared dependency as seen by the module that uses it.
+
+    Modules communicate in one way only: a module acts as a *consumer* of its dependency, exactly
+    as an application does. It asks for what the dependency provides through the dependency's
+    per-application hooks (``provision``, ``backup``, ``restore``, ``deprovision`` ...), naming
+    itself (or anything else it holds the resources for) as the consumer. What the dependency
+    returns (its record, the variables it wants passed on) the consumer keeps in its own state.
+    Nothing else crosses the border: no shared files, no private imports.
+    """
+
+    name: str
+    version: Version
+    module: Module
+    context: ModuleContext
+
+    def request(
+        self,
+        consumer: str,
+        section: Mapping[str, Any],
+        record: Mapping[str, Any] | None = None,
+    ) -> AppRequest:
+        """The request to pass to a per-application hook of the dependency.
+
+        ``section`` is what an application would write under ``modules.<name>`` in its
+        ``deploy.json``; the dependency checks it with its ``parse_config``.
+        """
+        config = self.module.parse_config(section, consumer)
+        return AppRequest(self.context, consumer, config, record)
 
 
 @dataclass(frozen=True)
@@ -316,7 +365,9 @@ class Module:
         return ModuleStatus(None, "")
 
     def ready(self, ctx: ModuleContext) -> None:
-        """Wait until the service is usable (called before an application is started)."""
+        """Wait until the service is usable. The core calls it before every start of an
+        application that uses the module (install, update, restart, restore, a service
+        start); raise :class:`ModuleError` with the reason when it is not."""
 
     def install_blockers(self, ctx: ModuleContext) -> list[str]:
         """Why installing or updating this release now would fail (shown before anything runs)."""
@@ -372,12 +423,26 @@ class Module:
         return []
 
     def provision(self, request: AppRequest) -> Provision:
-        """Prepare what the application needs (new install, or its section changed)."""
+        """Prepare what the application needs: on a new installation, and on an update that
+        makes the application use the module for the first time.
+
+        It may run again for the same application after an interrupted attempt, so it must
+        be idempotent: take over what it created before instead of failing.
+        """
         raise ModuleError("This module does not provision applications.")
 
     def reconfigure(self, request: AppRequest, changes: Mapping[str, str]) -> Provision | None:
-        """The application's settings changed (e.g. its public address)."""
-        return None
+        """A person changes one of the module's variables of the application (``installer env
+        set``, the menu), e.g. its public address. ``changes`` is ``{NAME: new value}``.
+
+        The module validates the value and raises :class:`ModuleError` to refuse it. What it
+        returns is what the core writes: a :class:`Provision` whose ``env`` goes into
+        ``.env.production`` and whose ``record`` replaces the module's record of the
+        application; ``None`` means "accepted as typed" (the value is written as it is).
+        Only names the module listed in ``editable_env_names`` reach this hook; the default
+        refuses, so a module's variables stay read-only unless it says otherwise.
+        """
+        raise ModuleError(f"{', '.join(changes)} cannot be changed here.")
 
     def backup(
         self, request: AppRequest, version: str, backups_dir: Path, now: datetime | None

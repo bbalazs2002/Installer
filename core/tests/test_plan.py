@@ -39,13 +39,18 @@ def manifest(*, database: bool = True, **extra: Any) -> Manifest:
     return parse_manifest(data)
 
 
-def installed(version: str, migrations: tuple[str, ...] = ("m1", "m2")) -> TargetState:
+def installed(
+    version: str,
+    migrations: tuple[str, ...] = ("m1", "m2"),
+    modules: tuple[str, ...] = ("database",),
+) -> TargetState:
     info = InstallInfo(
         name="investment",
         repo=REPO,
         version=version,
         installed_at="2026-11-18T10:00:00Z",
         migrations=migrations,
+        modules={name: {} for name in modules},
     )
     return TargetState(exists=True, empty=False, install_info=info)
 
@@ -136,6 +141,14 @@ class UpdateTests(unittest.TestCase):
         self.assertIn(StepId.MODULES_BACKUP, ids)
         self.assertNotIn(StepId.MODULES_PROVISION, ids)
         self.assertLess(ids.index(StepId.MODULES_BACKUP), ids.index(StepId.LOAD_IMAGE))
+
+    def test_a_module_the_installation_has_no_record_of_is_provisioned_first(self) -> None:
+        plan = build_plan(request("0.2.0", installed("0.1.0", modules=())))
+        ids = step_ids(plan)
+        self.assertIn(StepId.MODULES_PROVISION, ids)
+        self.assertLess(ids.index(StepId.MODULES_PROVISION), ids.index(StepId.MODULES_BACKUP))
+        step = next(x for x in plan.steps if x.id is StepId.MODULES_PROVISION)
+        self.assertIn("for the first time (database)", step.description)
 
     def test_numeric_not_lexical_comparison(self) -> None:
         self.assertEqual(build_plan(request("0.10.0", installed("0.9.0"))).kind, PlanKind.UPDATE)

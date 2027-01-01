@@ -55,7 +55,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          flags=""
-          case "$TAG" in *-v*-*) flags="--prerelease" ;; esac
+          # A module release must never become "Latest": the README's first-download command
+          # reads releases/latest, which has to stay the core's.
+          flags="--latest=false"
+          case "$TAG" in *-v*-*) flags="--latest=false --prerelease" ;; esac
           gh release create "$TAG" "dist/$NAME/module.json" "dist/$NAME/$NAME.pyz" \
             "dist/$NAME/SHA256SUMS" --title "$TAG" --generate-notes --verify-tag $flags

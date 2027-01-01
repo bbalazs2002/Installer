@@ -653,6 +653,15 @@ def module_env_names(manifest: Manifest) -> set[str]:
     return names
 
 
+def module_editable_env_names(manifest: Manifest) -> set[str]:
+    """Module-owned variables a person may change (``editable_env_names`` of a module's config;
+    a module that declares none keeps all of its variables read-only)."""
+    names: set[str] = set()
+    for config in manifest.module_configs.values():
+        names |= set(getattr(config, "editable_env_names", ()))
+    return names
+
+
 def module_secret_env_names(manifest: Manifest) -> set[str]:
     names: set[str] = set()
     for config in manifest.module_configs.values():

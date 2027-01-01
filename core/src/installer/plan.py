@@ -7,8 +7,8 @@ the rollback rules (6.4) testable without fakes.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from enum import Enum
 
 from .manifest import Manifest, module_has_app_data
@@ -54,6 +54,7 @@ class ConfirmKind(str, Enum):
 class Step:
     id: StepId
     description: str
+    details: tuple[str, ...] = ()  # lines under the step (what a module says it will do)
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,9 @@ class PlanRequest:
     # The release's migrations.txt for the *requested* version; None if not available.
     requested_migrations: tuple[str, ...] | None = None
     backups: Sequence[BackupRef] = ()
+    # What each module the release uses says it will do (``Module.describe``); a module that
+    # is not installed yet has no lines.
+    module_lines: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -243,7 +247,7 @@ def _plan(
     steps: tuple[Step, ...] = ()
     confirmation: Confirmation | None = None
     if kind in (PlanKind.NEW, PlanKind.UPDATE, PlanKind.SAME, PlanKind.DOWNGRADE):
-        steps = _steps(kind, request.manifest)
+        steps = _steps(kind, request.manifest, info, request.module_lines)
         confirmation = _confirmation(kind, request)
     return Plan(
         kind=kind,
@@ -259,7 +263,12 @@ def _plan(
     )
 
 
-def _steps(kind: PlanKind, manifest: Manifest) -> tuple[Step, ...]:
+def _steps(
+    kind: PlanKind,
+    manifest: Manifest,
+    info: InstallInfo | None,
+    module_lines: Mapping[str, Sequence[str]],
+) -> tuple[Step, ...]:
     is_new = kind is PlanKind.NEW
     steps = [
         Step(StepId.LOCK, "Lock (no other installer may run at the same time)"),
@@ -278,14 +287,39 @@ def _steps(kind: PlanKind, manifest: Manifest) -> tuple[Step, ...]:
     )
     if manifest.modules:
         names = ", ".join(use.name for use in manifest.modules)
+
+        def lines(selected: Sequence[str]) -> tuple[str, ...]:
+            return tuple(line for name in selected for line in module_lines.get(name, ()))
+
         if is_new:
-            steps.append(
-                Step(StepId.MODULES_PROVISION, f"Set up what the modules provide ({names})")
-            )
-        else:
+            everything = [use.name for use in manifest.modules]
             steps.append(
                 Step(
-                    StepId.MODULES_BACKUP, f"Back up the modules' data before the change ({names})"
+                    StepId.MODULES_PROVISION,
+                    f"Set up what the modules provide ({names})",
+                    lines(everything),
+                )
+            )
+        else:
+            first = [
+                use.name
+                for use in manifest.modules
+                if info is not None and use.name not in info.modules
+            ]
+            known = [use.name for use in manifest.modules if use.name not in first]
+            if first:
+                steps.append(
+                    Step(
+                        StepId.MODULES_PROVISION,
+                        f"Set up what the modules provide, for the first time ({', '.join(first)})",
+                        lines(first),
+                    )
+                )
+            steps.append(
+                Step(
+                    StepId.MODULES_BACKUP,
+                    f"Back up the modules' data before the change ({names})",
+                    lines(known),
                 )
             )
     if not is_new and any(v.backup for v in manifest.volumes):
@@ -353,5 +387,8 @@ def format_plan(plan: Plan) -> str:
     if plan.warnings:
         lines += ["", "Warnings:"] + [f"  ! {w}" for w in plan.warnings]
     if plan.steps and not plan.blockers:
-        lines += ["", "Steps:"] + [f"  {i}. {s.description}" for i, s in enumerate(plan.steps, 1)]
+        lines += ["", "Steps:"]
+        for number, step in enumerate(plan.steps, 1):
+            lines.append(f"  {number}. {step.description}")
+            lines += [f"       - {detail}" for detail in step.details]
     return "\n".join(lines)
