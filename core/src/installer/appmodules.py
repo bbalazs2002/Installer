@@ -101,11 +101,41 @@ class AppModules:
             name, manifest.name, manifest.module_configs.get(name), records.get(name)
         )
 
-    def prechecks(self, manifest: Manifest) -> list[str]:
+    def describe(
+        self, manifest: Manifest, records: Mapping[str, Any] | None
+    ) -> dict[str, list[str]]:
+        """What each module says it will do for the application, for the plan.
+
+        ``records`` are the modules the installation already has (``None``: a new installation),
+        so a module used for the first time is described as new. A module that is not installed
+        or cannot describe itself simply has no lines.
+        """
+        lines: dict[str, list[str]] = {}
+        if self._host is None:
+            return lines
+        for use in manifest.modules:
+            config = manifest.module_configs.get(use.name)
+            if config is None or not self._host.installed(use.name):
+                continue
+            new = records is None or use.name not in records
+            try:
+                lines[use.name] = self._host.module(use.name).describe(config, new=new)
+            except ModuleError:
+                continue
+        return lines
+
+    def newly_used(self, manifest: Manifest, records: Mapping[str, Any]) -> list[str]:
+        """The modules the release uses that the installation has no record of yet (an update
+        that makes an installed application use a module for the first time)."""
+        return [use.name for use in manifest.modules if use.name not in records]
+
+    def prechecks(self, manifest: Manifest, only: Sequence[str] | None = None) -> list[str]:
         problems: list[str] = []
         if not manifest.modules:
             return problems
         for use in manifest.modules:
+            if only is not None and use.name not in only:
+                continue
             if self._host is None or use.name not in manifest.module_configs:
                 continue
             module = self._host.module(use.name)
@@ -114,9 +144,14 @@ class AppModules:
             )
         return problems
 
-    def provision(self, manifest: Manifest, env_path: Path) -> Provisioned:
+    def provision(
+        self, manifest: Manifest, env_path: Path, only: Sequence[str] | None = None
+    ) -> Provisioned:
+        """Provision the modules of a new installation, or with ``only`` just those."""
         result = Provisioned()
         for use in manifest.modules:
+            if only is not None and use.name not in only:
+                continue
             assert self._host is not None
             module = self._host.module(use.name)
             outcome = module.provision(self._request(use.name, manifest, {}))
@@ -185,6 +220,56 @@ class AppModules:
             if series:
                 found[name] = series
         return found
+
+    def ready(self, manifest: Manifest) -> None:
+        """Wait until every module the application uses is usable (before it is started).
+
+        A module that is missing or reports a problem raises :class:`ModuleError`.
+        """
+        if not manifest.modules:
+            return
+        if self._host is None:
+            raise ModuleError("The application needs modules, but module support is not set up.")
+        for use in manifest.modules:
+            if not self._host.installed(use.name):
+                raise ModuleError(
+                    f"The module {use.name} is not installed. "
+                    f"Install it with: installer modules install {use.name}"
+                )
+            self._host.module(use.name).ready(self._host.context(use.name))
+
+    def owner_of_variable(self, manifest: Manifest, variable: str) -> str | None:
+        """The module that writes ``variable`` into ``.env.production`` and lets it be changed."""
+        for name, config in manifest.module_configs.items():
+            if variable in getattr(config, "editable_env_names", frozenset()):
+                return name
+        return None
+
+    def reconfigure(
+        self,
+        manifest: Manifest,
+        info: InstallInfo,
+        variable: str,
+        value: str,
+        env_path: Path,
+    ) -> tuple[str, dict[str, Any] | None] | None:
+        """A person changed a variable a module owns: the module decides what is written.
+
+        Returns ``None`` when no module owns the variable. Otherwise the module's name and its
+        new record of the application (``None``: unchanged). The module may refuse with
+        :class:`ModuleError`; nothing is written then.
+        """
+        owner = self.owner_of_variable(manifest, variable)
+        if owner is None or self._host is None or owner not in info.modules:
+            return None
+        outcome = self._host.module(owner).reconfigure(
+            self._request(owner, manifest, info.modules), {variable: value}
+        )
+        if outcome is None:
+            update_env_file(env_path, {variable: value})
+            return owner, None
+        update_env_file(env_path, outcome.env)
+        return owner, dict(outcome.record)
 
     def rotate_secrets(
         self, manifest: Manifest, info: InstallInfo, name: str, env_path: Path

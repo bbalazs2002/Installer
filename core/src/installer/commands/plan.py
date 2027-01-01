@@ -86,6 +86,9 @@ def make_plan(
             target_state=inspect_target(target),
             registry=ctx.registry(),
             requested_migrations=meta.migrations,
+            module_lines=ctx.app_modules().describe(
+                meta.manifest, existing.modules if existing else None
+            ),
             backups=(
                 [
                     ref

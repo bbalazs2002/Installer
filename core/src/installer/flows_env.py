@@ -11,7 +11,7 @@ from .envconfig import EnvConfigError, check_value
 from .envfile import read_env
 from .envmanage import describe_env, rotate_secret
 from .errors import InstallerError
-from .manifest import Manifest
+from .manifest import Manifest, module_env_names
 from .state import InstallRecord
 from .ui.base import Item, UiBack, ask_validated
 from .vault import Vault, VaultError, validate_master_password
@@ -77,7 +77,10 @@ def env_screen(ctx: Context) -> None:
                 title=name,
             )
             continue
-        if row.secret:
+        if name in module_env_names(manifest):
+            new = ctx.ui.text(f"New value of {name}:", title=name, default=values.get(name, ""))
+            run_env_set(ctx, record, name, new)
+        elif row.secret:
             rotate_secret(ctx.ui, manifest, layout.env_file, name, ctx.log.redactor, ctx.vault)
         else:
             item = manifest.env_by_name(name)

@@ -14,7 +14,13 @@ from .envconfig import EnvConfigError, check_value
 from .envfile import read_env, update_env_file
 from .errors import UserAbort
 from .logging_ import Redactor
-from .manifest import EnvVar, Manifest, module_env_names, module_secret_env_names
+from .manifest import (
+    EnvVar,
+    Manifest,
+    module_editable_env_names,
+    module_env_names,
+    module_secret_env_names,
+)
 from .ui.base import Ui
 from .wizard import InteractiveEnvConfigurator, VaultProvider
 
@@ -46,7 +52,8 @@ def describe_env(manifest: Manifest, env: dict[str, str]) -> list[EnvRow]:
         declared.add(url)
         shown_secret = url in module_secret_env_names(manifest)
         shown = (MASKED if shown_secret else env.get(url, "")) if url in env else NOT_SET
-        rows.append(EnvRow(url, shown, shown_secret, "basic", False))
+        editable = url in module_editable_env_names(manifest) and not shown_secret
+        rows.append(EnvRow(url, shown, shown_secret, "basic", editable))
     # Variables somebody added by hand: unknown, therefore treated as secret.
     for name in sorted(set(env) - declared):
         rows.append(EnvRow(name, MASKED, True, "other", False))

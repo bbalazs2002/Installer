@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from .modulecontract import AppRequest, Module, ModuleContext
+from .modulecontract import AppRequest, DependencyHandle, Module, ModuleContext, ModuleError
 from .moduleregistry import ModuleRegistry
 
 
@@ -31,3 +31,28 @@ class ModuleHost:
         self, name: str, app: str, config: Any, record: Mapping[str, Any] | None
     ) -> AppRequest:
         return AppRequest(self.context(name), app, config, record)
+
+    def dependency(self, requester: str, name: str) -> DependencyHandle:
+        """``name`` as a dependency of the installed module ``requester``.
+
+        Only what the requester's descriptor lists in ``dependsOn`` may be used, and only in
+        a version inside the declared range.
+        """
+        asker = self.registry.installed_module(requester)
+        declared = {d.name: d for d in asker.descriptor.depends_on} if asker is not None else {}
+        wanted = declared.get(name)
+        if wanted is None:
+            raise ModuleError(
+                f"The module {requester} may not use {name}: it is not in its dependsOn."
+            )
+        present = self.registry.installed_module(name)
+        if present is None:
+            raise ModuleError(
+                f"The module {requester} needs {name}, which is not installed. "
+                f"Install it with: installer modules install {name}"
+            )
+        if not wanted.versions.contains(present.version):
+            raise ModuleError(
+                f"The module {requester} needs {wanted}, but {name} {present.version} is installed."
+            )
+        return DependencyHandle(name, present.version, self.module(name), self.context(name))

@@ -419,6 +419,12 @@ class Installer:
             problems.append(f"Port {port} is in use. Choose another port.")
         if kind is PlanKind.NEW:
             problems += self.modules.prechecks(meta.manifest)
+        else:
+            prior = load_install_info(target)
+            if prior is not None:
+                first = self.modules.newly_used(meta.manifest, prior.modules)
+                if first:
+                    problems += self.modules.prechecks(meta.manifest, only=first)
         return problems
 
     def _volume_backup_bytes(self, target: Path) -> int:
@@ -697,9 +703,14 @@ class Installer:
         section of ``deploy.json``; a new installation also runs the modules' prechecks."""
         installing = bool(self.modules.unresolved(run.manifest))
         manifest = self.modules.resolve(run.manifest, install_missing=True)
-        if run.kind is PlanKind.NEW and installing:
+        if installing:
             # The modules were not installed when the preflight ran, so it could not ask them.
-            problems = self.modules.prechecks(manifest)
+            only = (
+                None
+                if run.kind is PlanKind.NEW or run.prior is None
+                else self.modules.newly_used(manifest, run.prior.modules)
+            )
+            problems = self.modules.prechecks(manifest, only=only)
             if problems:
                 raise InstallerError("The installation is not possible:\n" + "\n".join(problems))
         return manifest
@@ -715,11 +726,11 @@ class Installer:
                 return
             assert run.prior is not None
             run.records = {k: dict(v) for k, v in run.prior.modules.items()}
-            absent = [u.name for u in manifest.modules if u.name not in run.records]
-            if absent:
-                raise InstallerError(
-                    "The installation record has nothing about the module(s): " + ", ".join(absent)
-                )
+            first = self.modules.newly_used(manifest, run.records)
+            if first:
+                # An update that makes the application use a module for the first time.
+                provisioned = self.modules.provision(manifest, run.layout.env_file, only=first)
+                run.records.update(provisioned.records)
         if run.kind is not PlanKind.NEW and run.prior is not None:
             self._backup_data(run, run.prior)
 
@@ -979,6 +990,9 @@ class Installer:
                 for s in run.prior.stopped_services
                 if (spec := manifest.service_by_name(s)) is not None and spec.optional
             )
+        problem = self._modules_ready(manifest)
+        if problem is not None:
+            return problem
         services = self._up_services(manifest, compose_file, run.layout, run.stopped_services)
         try:
             self.d.docker.compose_up(
@@ -989,6 +1003,14 @@ class Installer:
         return self._wait_healthy(
             manifest, run.version, run.port, compose_file, run.layout, run.stopped_services
         )
+
+    def _modules_ready(self, manifest: Manifest) -> str | None:
+        """Let the modules the application uses get ready before it starts (``None``: they are)."""
+        try:
+            self.modules.ready(manifest)
+        except InstallerError as exc:
+            return str(exc)
+        return None
 
     def _up_services(
         self, manifest: Manifest, compose_file: Path, layout: Layout, stopped: Sequence[str]
@@ -1335,6 +1357,10 @@ class Installer:
                 f"The installed release's descriptor is unreadable: {exc}"
             ) from exc
         compose_file = release_dir / manifest.compose_file
+        manifest = self.modules.resolve(manifest, strict=False)
+        problem = self._modules_ready(manifest)
+        if problem is not None:
+            return problem
         services = self._up_services(manifest, compose_file, layout, info.stopped_services)
         try:
             self.d.docker.compose_up(
@@ -1381,6 +1407,10 @@ class Installer:
                 )
             docker, project = self.d.docker, manifest.project_name
             stopped = [s for s in info.stopped_services if s != service]
+            if action in ("start", "restart"):
+                problem = self._modules_ready(self.modules.resolve(manifest, strict=False))
+                if problem is not None:
+                    return problem
             try:
                 if action in ("stop", "restart"):
                     docker.compose_stop(project, compose_file, layout.compose_env, [service])
@@ -1561,6 +1591,7 @@ class Installer:
                 target_state=inspect_target(target),
                 registry=load_installs(d.state_dir / "installs.json"),
                 requested_migrations=migrations,
+                module_lines=self.modules.describe(manifest, info.modules),
                 backups=self._backup_refs(layout, info),
             )
         )

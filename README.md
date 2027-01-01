@@ -514,7 +514,7 @@ incompatible changed.
 
 ## Upgrading from 0.x
 
-1. `installer self-update` (to 1.0.0).
+1. `installer self-update` (to 1.0.0 or later).
 2. `installer modules install database`. The container, its data and the applications'
    databases are taken over as they are; nothing is recreated.
 3. `installer db ...` is now `installer database ...` (and `db setup` is `modules install

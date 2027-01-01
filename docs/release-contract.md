@@ -394,6 +394,35 @@ of a subclass of `Module` whose hooks all have do-nothing defaults:
 A module is refused if its `api` is not the core's, if a dependency is missing or does not fit,
 or if its name is one of the core's own commands. The core never imports a module package.
 
+**How the core calls the per-application hooks.**
+
+- `precheck`, `describe` (plan lines) and `provision` run for every module an application uses on a
+  new installation, and, on an update, for the modules the installation has **no record of yet**
+  (a release that makes an installed application use a module for the first time). The modules
+  the application already uses are left alone. `provision` may run again after an interrupted
+  attempt, so it must take over what it created before instead of failing.
+- `ready(ctx)` runs before **every** start of an application that uses the module (installation,
+  update, restart, a service start). A `ModuleError` stops the start and is shown as the reason.
+- `reconfigure(request, {NAME: value})` runs when a person changes a variable the module owns
+  (`installer env set`, the menu). Only names the module's config lists in the optional
+  `editable_env_names` reach it (secrets are rotated, not typed); the default refuses, so a
+  module's variables stay read-only unless it says otherwise. The module validates the value
+  (raising `ModuleError` refuses it) and returns what is written: a `Provision` (its `env` goes
+  into `.env.production`, its `record` replaces the module's record) or `None` for "as typed".
+
+**How modules reach each other.** One way only, and the same for every module: a module may use
+the modules listed in its own `dependsOn`, as a *consumer*, exactly like an application does.
+`ctx.dependency("name")` returns a handle with the dependency's loaded `module`, its `version`
+and its own `context`; `handle.request(consumer, section)` builds the request for the
+dependency's per-application hooks (`provision`, `backup`, `restore`, `deprovision`, ...), where
+`consumer` is the name the resources are held for and `section` is what an application would write
+under `modules.<name>` in its `deploy.json` (the dependency checks it with its `parse_config`).
+What the dependency returns (its record, the variables it wants passed on) the consumer keeps in
+its own state; the dependency's record of a consumer is never shared. A module that was not
+declared, is not installed, or is installed in a version outside the declared range raises
+`ModuleError`. The `database` module is one such dependency; a module that needs a database for
+its own tables asks it exactly as an application would.
+
 **Lifecycle commands.** `installer modules list|info|install|update|remove`. `update` lists what
 it interrupts, asks, and puts the old release back if the new one fails. `remove` is refused while
 an application or another module uses the module; without `--purge` its data stays, `--purge`
