@@ -1,6 +1,6 @@
 {
   "name": "installer-auth",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "The central login service of the installer's auth module.",
   "type": "module",

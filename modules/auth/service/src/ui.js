@@ -17,10 +17,11 @@ import {
   redirect,
   safeNext,
 } from './http.js';
+import { LANGS, languageOf, translator } from './i18n.js';
 import * as pages from './pages.js';
 
 const STATIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'static');
-const STATIC_TYPES = { 'style.css': 'text/css; charset=utf-8', 'login.js': 'text/javascript; charset=utf-8' };
+const STATIC_TYPES = { 'style.css': 'text/css; charset=utf-8', 'login.js': 'text/javascript; charset=utf-8', 'setup.js': 'text/javascript; charset=utf-8' };
 const AUTHORIZE_PARAMS = ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method'];
 
 export function createUi({ auth, config }) {
@@ -38,7 +39,19 @@ export function createUi({ auth, config }) {
     const token = csrfCheck.token(cookies);
     const device = await auth.findDeviceSession(cookies[sessionCookie]);
     if (device) await auth.touchDeviceSession(device);
-    return { req, cookies, csrf: token.value, freshCsrf: token.fresh, device, ip: clientIp(req, config.trustedProxies) };
+    const lang = languageOf(cookies);
+    const here = req.method === 'GET' || /^\/(login|setup\/)/.test(req.url) ? req.url : '/';
+    const t = translator(lang);
+    return {
+      req,
+      cookies,
+      csrf: token.value,
+      freshCsrf: token.fresh,
+      device,
+      ip: clientIp(req, config.trustedProxies),
+      t,
+      view: { t, lang, here },
+    };
   }
 
   const finish = (ctx, reply) => {
@@ -70,15 +83,15 @@ export function createUi({ auth, config }) {
       const client = await auth.getClient(new URL(next, config.publicUrl).searchParams.get('client_id') ?? '');
       appName = client?.display_name ?? '';
     }
-    return page(ctx, pages.loginPage({ csrf: ctx.csrf, next: url.searchParams.get('next') ? next : '', appName }));
+    return page(ctx, pages.loginPage({ view: ctx.view, csrf: ctx.csrf, next: url.searchParams.get('next') ? next : '', appName }));
   }
 
   async function loginCheck(ctx) {
     const body = await readBody(ctx.req);
     csrfCheck.verify(ctx.req, ctx.cookies, body._csrf);
     const result = await auth.loginCheck({ email: body.email, password: body.password, ip: ctx.ip });
-    if (result.blocked) return json({ ok: false, error: 'Túl sok sikertelen próbálkozás. Próbáld később.' }, 429);
-    return json(result.ok ? { ok: true } : { ok: false, error: 'Hibás e-mail cím vagy jelszó.' });
+    if (result.blocked) return json({ ok: false, error: ctx.t('Too many failed attempts. Try again later.') }, 429);
+    return json(result.ok ? { ok: true } : { ok: false, error: ctx.t('Wrong e-mail address or password.') });
   }
 
   async function loginPost(ctx) {
@@ -94,9 +107,9 @@ export function createUi({ auth, config }) {
     });
     if (!result.ok) {
       const error = result.blocked
-        ? 'Túl sok sikertelen próbálkozás. Próbáld később.'
-        : 'A belépés nem sikerült. Ellenőrizd az adataidat és a kódot.';
-      return page(ctx, pages.loginPage({ csrf: ctx.csrf, next: body.next ? next : '', error, email: String(body.email ?? '') }), 401);
+        ? ctx.t('Too many failed attempts. Try again later.')
+        : ctx.t('The sign-in failed. Check your details and the code.');
+      return page(ctx, pages.loginPage({ view: ctx.view, csrf: ctx.csrf, next: body.next ? next : '', error, email: String(body.email ?? '') }), 401);
     }
     return finish(ctx, setSession(redirect(next), result.token));
   }
@@ -104,7 +117,7 @@ export function createUi({ auth, config }) {
   async function logout(ctx) {
     await form(ctx);
     if (ctx.device) await auth.logoutDevice(ctx.device.id, ctx.device.user_id, ctx.ip);
-    return finish(ctx, clearSession(html(pages.loggedOutPage())));
+    return finish(ctx, clearSession(html(pages.loggedOutPage({ view: ctx.view }))));
   }
 
   // ------------------------------------------------------------------------------ authorize
@@ -122,26 +135,26 @@ export function createUi({ auth, config }) {
   async function authorizeGet(ctx, url) {
     const params = authorizeParams(Object.fromEntries(url.searchParams));
     const checked = await auth.checkAuthorize(params);
-    if (checked.error) return page(ctx, pages.errorPage(checked.error), 400);
+    if (checked.error) return page(ctx, pages.errorPage({ view: ctx.view, message: ctx.t(checked.error) }), 400);
     const missing = needLogin(ctx);
     if (missing) return finish(ctx, missing);
     const { client } = checked;
     if (!(await auth.hasAccess(client, ctx.device.user_id))) {
-      return page(ctx, pages.errorPage(`Nincs hozzáférésed ehhez az alkalmazáshoz: ${client.display_name}.`, 'Nincs hozzáférés'), 403);
+      return page(ctx, pages.errorPage({ view: ctx.view, message: ctx.t('You have no access to this application: {app}.', { app: client.display_name }), title: ctx.t('No access') }), 403);
     }
     if (await auth.hasLink(ctx.device.user_id, client.id)) return toApplication(ctx, client, params);
-    return page(ctx, pages.connectPage({ csrf: ctx.csrf, client, user: ctx.device, params }));
+    return page(ctx, pages.connectPage({ view: ctx.view, csrf: ctx.csrf, client, user: ctx.device, params }));
   }
 
   async function authorizeConfirm(ctx) {
     const body = await form(ctx);
     const params = authorizeParams(body);
     const checked = await auth.checkAuthorize(params);
-    if (checked.error) return page(ctx, pages.errorPage(checked.error), 400);
+    if (checked.error) return page(ctx, pages.errorPage({ view: ctx.view, message: ctx.t(checked.error) }), 400);
     const missing = needLogin(ctx);
     if (missing) return finish(ctx, missing);
     if (!(await auth.hasAccess(checked.client, ctx.device.user_id))) {
-      return page(ctx, pages.errorPage('Nincs hozzáférésed ehhez az alkalmazáshoz.', 'Nincs hozzáférés'), 403);
+      return page(ctx, pages.errorPage({ view: ctx.view, message: ctx.t('You have no access to this application.'), title: ctx.t('No access') }), 403);
     }
     await auth.link(ctx.device.user_id, checked.client.id, ctx.ip);
     return toApplication(ctx, checked.client, params);
@@ -151,29 +164,73 @@ export function createUi({ auth, config }) {
 
   async function setupGet(ctx, token) {
     const setup = await auth.findSetup(token);
-    if (!setup) return page(ctx, pages.errorPage('A link lejárt vagy már felhasználták. Kérj újat a karbantartótól.', 'Érvénytelen link'), 404);
+    if (!setup) {
+      return page(
+        ctx,
+        pages.errorPage({
+          view: ctx.view,
+          message: ctx.t('The link has expired or was already used. Ask the maintainer for a new one.'),
+          title: ctx.t('Invalid link'),
+        }),
+        404,
+      );
+    }
     const secret = setup.reset_totp ? auth.newSetupSecret() : '';
     return page(
       ctx,
-      pages.setupPage({ csrf: ctx.csrf, setup, secret, tag: secret ? auth.setupTag(token, secret) : '', issuer: config.issuer }),
+      pages.setupPage({
+        view: ctx.view,
+        csrf: ctx.csrf,
+        token,
+        setup,
+        secret,
+        tag: secret ? auth.setupTag(token, secret) : '',
+        issuer: config.issuer,
+      }),
     );
+  }
+
+  /** The check the setup page's script makes before it moves on (it changes nothing). */
+  async function setupCheck(ctx, token) {
+    const body = await readBody(ctx.req);
+    csrfCheck.verify(ctx.req, ctx.cookies, body._csrf);
+    try {
+      await auth.checkSetup(token, body, body.step === 'password' ? 'password' : 'all');
+      return json({ ok: true });
+    } catch (error) {
+      if (!(error instanceof AuthError)) throw error;
+      return json({ ok: false, error: ctx.t(error.message), field: error.code });
+    }
   }
 
   async function setupPost(ctx, token) {
     const body = await form(ctx);
     try {
       const done = await auth.completeSetup(token, body);
-      return finish(ctx, html(pages.recoveryCodesPage({ codes: done.recoveryCodes, email: done.email })));
+      return finish(ctx, html(pages.recoveryCodesPage({ view: ctx.view, codes: done.recoveryCodes, email: done.email })));
     } catch (error) {
-      if (!(error instanceof AuthError) || error.code === 'expired') {
-        if (error instanceof AuthError) return page(ctx, pages.errorPage(error.message, 'Érvénytelen link'), 400);
-        throw error;
-      }
+      if (!(error instanceof AuthError)) throw error;
       const setup = await auth.findSetup(token);
+      if (!setup || error.code === 'expired') {
+        return page(
+          ctx,
+          pages.errorPage({ view: ctx.view, message: ctx.t(error.message), title: ctx.t('Invalid link') }),
+          400,
+        );
+      }
       // A new secret would invalidate the QR the person just scanned: the form carries the old one.
       return page(
         ctx,
-        pages.setupPage({ csrf: ctx.csrf, setup, secret: body.secret ?? '', tag: body.tag ?? '', issuer: config.issuer, error: error.message }),
+        pages.setupPage({
+          view: ctx.view,
+          csrf: ctx.csrf,
+          token,
+          setup,
+          secret: body.secret ?? '',
+          tag: body.tag ?? '',
+          issuer: config.issuer,
+          error: ctx.t(error.message),
+        }),
         400,
       );
     }
@@ -183,7 +240,9 @@ export function createUi({ auth, config }) {
 
   async function profileView(ctx, extra = {}, status = 200) {
     const data = await auth.profile(ctx.device.user_id, ctx.device.id);
-    return page(ctx, pages.profilePage({ csrf: ctx.csrf, data, ...extra }), status);
+    const message = { ...extra };
+    if (message.notice) message.notice = ctx.t(message.notice);
+    return page(ctx, pages.profilePage({ view: ctx.view, csrf: ctx.csrf, data, ...message }), status);
   }
 
   /** A profile action; an AuthError shows on the profile page, nothing else is caught. */
@@ -197,7 +256,7 @@ export function createUi({ auth, config }) {
       return profileView(ctx, { notice: okText });
     } catch (error) {
       if (!(error instanceof AuthError)) throw error;
-      return profileView(ctx, { error: error.message }, 400);
+      return profileView(ctx, { error: ctx.t(error.message) }, 400);
     }
   }
 
@@ -207,12 +266,12 @@ export function createUi({ auth, config }) {
       recovery: body.current_code,
       ip: ctx.ip,
     });
-    if (!ok) throw new AuthError('A jelenlegi jelszó vagy kód nem egyezik.', 'reauth');
+    if (!ok) throw new AuthError('The current password or code does not match.', 'reauth');
   }
 
   const profileRoutes = {
     'POST /profile/name': (ctx) =>
-      profileAction(ctx, (b) => auth.rename(ctx.device.user_id, b.name), 'A név mentve.'),
+      profileAction(ctx, (b) => auth.rename(ctx.device.user_id, b.name), 'The name was saved.'),
     'POST /profile/email': (ctx) =>
       profileAction(
         ctx,
@@ -220,7 +279,7 @@ export function createUi({ auth, config }) {
           await reauth(ctx, b);
           await auth.changeEmail(ctx.device.user_id, b.email, ctx.ip);
         },
-        'Az e-mail cím módosítva.',
+        'The e-mail address was changed.',
       ),
     'POST /profile/password': (ctx) =>
       profileAction(
@@ -229,21 +288,21 @@ export function createUi({ auth, config }) {
           await reauth(ctx, b);
           await auth.changePassword(ctx.device.user_id, b.password, ctx.ip);
         },
-        'A jelszó módosítva.',
+        'The password was changed.',
       ),
     'POST /profile/recovery': (ctx) =>
       profileAction(ctx, async (b) => {
         await reauth(ctx, b);
-        return html(pages.newCodesPage({ codes: await auth.newRecoveryCodes(ctx.device.user_id, ctx.ip) }));
+        return html(pages.newCodesPage({ view: ctx.view, codes: await auth.newRecoveryCodes(ctx.device.user_id, ctx.ip) }));
       }),
     'POST /profile/unlink': (ctx) =>
-      profileAction(ctx, (b) => auth.unlink(ctx.device.user_id, b.client_id, ctx.ip), 'Az alkalmazás szétkapcsolva.'),
+      profileAction(ctx, (b) => auth.unlink(ctx.device.user_id, b.client_id, ctx.ip), 'The application was disconnected.'),
     'POST /profile/logout-others': (ctx) =>
-      profileAction(ctx, () => auth.logoutOtherDevices(ctx.device.user_id, ctx.device.id, ctx.ip), 'Kiléptél a többi eszközről.'),
+      profileAction(ctx, () => auth.logoutOtherDevices(ctx.device.user_id, ctx.device.id, ctx.ip), 'You were signed out of the other devices.'),
     'POST /profile/logout-everywhere': (ctx) =>
       profileAction(ctx, async () => {
         await auth.logoutEverywhere(ctx.device.user_id, ctx.ip);
-        return clearSession(html(pages.loggedOutPage()));
+        return clearSession(html(pages.loggedOutPage({ view: ctx.view })));
       }),
   };
 
@@ -251,7 +310,7 @@ export function createUi({ auth, config }) {
     const missing = needLogin(ctx);
     if (missing) return finish(ctx, missing);
     const { secret, tag } = auth.newRebind(ctx.device.user_id);
-    return page(ctx, pages.rebindPage({ csrf: ctx.csrf, secret, tag, account: ctx.device.email, issuer: config.issuer }));
+    return page(ctx, pages.rebindPage({ view: ctx.view, csrf: ctx.csrf, secret, tag, account: ctx.device.email, issuer: config.issuer }));
   }
 
   async function rebindPost(ctx) {
@@ -261,12 +320,12 @@ export function createUi({ auth, config }) {
     try {
       await reauth(ctx, body);
       await auth.rebindTotp(ctx.device.user_id, body, ctx.ip);
-      return profileView(ctx, { notice: 'Az új hitelesítő alkalmazás beállítva.' });
+      return profileView(ctx, { notice: 'The new authenticator app is set up.' });
     } catch (error) {
       if (!(error instanceof AuthError)) throw error;
       return page(
         ctx,
-        pages.rebindPage({ csrf: ctx.csrf, secret: body.secret ?? '', tag: body.tag ?? '', account: ctx.device.email, issuer: config.issuer, error: error.message }),
+        pages.rebindPage({ view: ctx.view, csrf: ctx.csrf, secret: body.secret ?? '', tag: body.tag ?? '', account: ctx.device.email, issuer: config.issuer, error: ctx.t(error.message) }),
         400,
       );
     }
@@ -290,10 +349,17 @@ export function createUi({ auth, config }) {
     const route = `${req.method} ${url.pathname}`;
     if (req.method === 'GET' && url.pathname === '/healthz') return json({ ok: true });
     if (req.method === 'GET' && url.pathname.startsWith('/static/')) {
-      return staticFile(url.pathname.slice('/static/'.length)) ?? new Reply(404, 'Nincs ilyen oldal.');
+      return staticFile(url.pathname.slice('/static/'.length)) ?? new Reply(404, 'Page not found.');
     }
-    if (url.pathname.startsWith('/api/')) return new Reply(404, 'Nincs ilyen oldal.');
+    if (url.pathname.startsWith('/api/')) return new Reply(404, 'Page not found.');
     const ctx = await context(req);
+    const lang = /^\/lang\/([a-z]{2})$/.exec(url.pathname);
+    if (lang && req.method === 'GET') {
+      if (!LANGS.includes(lang[1])) return new Reply(404, 'Page not found.', { 'Content-Type': 'text/plain; charset=utf-8' });
+      const reply = redirect(safeNext(url.searchParams.get('next') ?? '/'));
+      reply.setCookie(cookieHeader('lang', lang[1], { secure, maxAge: 365 * 86400, httpOnly: false }));
+      return finish(ctx, reply);
+    }
     if (route === 'GET /') return finish(ctx, redirect(ctx.device ? '/profile' : '/login'));
     if (route === 'GET /login') return loginGet(ctx, url);
     if (route === 'POST /login/check') return loginCheck(ctx);
@@ -302,6 +368,8 @@ export function createUi({ auth, config }) {
     if (route === 'GET /authorize') return authorizeGet(ctx, url);
     if (route === 'POST /authorize/confirm') return authorizeConfirm(ctx);
     const setup = /^\/setup\/([A-Za-z0-9_-]{20,128})$/.exec(url.pathname);
+    const setupCheckRoute = /^\/setup\/([A-Za-z0-9_-]{20,128})\/check$/.exec(url.pathname);
+    if (setupCheckRoute && req.method === 'POST') return setupCheck(ctx, setupCheckRoute[1]);
     if (setup && req.method === 'GET') return setupGet(ctx, setup[1]);
     if (setup && req.method === 'POST') return setupPost(ctx, setup[1]);
     if (route === 'GET /profile') {
@@ -310,7 +378,7 @@ export function createUi({ auth, config }) {
     if (route === 'GET /profile/totp') return rebindGet(ctx);
     if (route === 'POST /profile/totp') return rebindPost(ctx);
     if (profileRoutes[route]) return profileRoutes[route](ctx);
-    return new Reply(404, 'Nincs ilyen oldal.', { 'Content-Type': 'text/plain; charset=utf-8' });
+    return new Reply(404, 'Page not found.', { 'Content-Type': 'text/plain; charset=utf-8' });
   };
 }
 

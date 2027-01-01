@@ -1,4 +1,4 @@
-// The two-step login: "Tovább" asks the server whether the e-mail and the password are right
+// The two-step login: "Continue" asks the server whether the e-mail and the password are right
 // (it creates nothing) and only then shows the second card. Without this script both cards are
 // visible and the form is sent in one go.
 (function () {
@@ -26,7 +26,7 @@
   function check() {
     error.hidden = true;
     if (!form.elements.email.value || !form.elements.password.value) {
-      fail('Add meg az e-mail címet és a jelszót.');
+      fail(form.dataset.msgFields);
       return;
     }
     next.disabled = true;
@@ -39,9 +39,9 @@
       .then(function (response) { return response.json(); })
       .then(function (result) {
         if (result.ok) show(2);
-        else fail(result.error || 'Hibás e-mail cím vagy jelszó.');
+        else fail(result.error || form.dataset.msgWrong);
       })
-      .catch(function () { fail('A kapcsolat megszakadt, próbáld újra.'); })
+      .catch(function () { fail(form.dataset.msgConnection); })
       .then(function () { next.disabled = false; });
   }
 

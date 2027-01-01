@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **`auth` 1.0.1**: the account setup no longer fails with a 403 (`Referrer-Policy: no-referrer`
+  made browsers send `Origin: null` on form posts, which the CSRF check refused; every form was
+  affected). The pages are English by default, with a Hungarian switch (a link at the bottom,
+  remembered in a cookie). The setup asks for the password first and shows the QR code only after
+  the server accepted it, and checks the code before the form is sent, so a rejected entry no
+  longer costs a profile in the authenticator app. The authenticator profile is named after the
+  domain (`TOTP_ISSUER` still overrides it).
 - **New module `auth`** (`auth-v1.0.0`, in `modules/auth/`): a central sign-in service (a Node
   container) with accounts (password + authenticator app), a sign-in for every application that
   asks for it (`modules.auth` in `deploy.json`), its own commands (`installer auth ...`) and a

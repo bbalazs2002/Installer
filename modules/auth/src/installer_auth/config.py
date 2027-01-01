@@ -54,7 +54,7 @@ SETTINGS: dict[str, str] = {
     "DEVICE_SESSION_MAX_DAYS": "days after which a browser login always ends (default 90)",
     "INVITE_VALID_HOURS": "hours an invite or reset link works (default 72)",
     "TRUSTED_PROXIES": "addresses whose X-Forwarded-For is believed (comma separated)",
-    "TOTP_ISSUER": "the name shown in the authenticator app",
+    "TOTP_ISSUER": "the profile name in the authenticator app (default: the domain of PUBLIC_URL)",
 }
 
 

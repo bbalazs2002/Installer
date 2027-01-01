@@ -25,3 +25,6 @@ th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid var(-
 .qr svg { width: 12rem; height: 12rem; display: block; margin: 0 auto; background: #fff; }
 .secret code { font-size: 1.1rem; word-break: break-all; }
 [hidden] { display: none !important; }
+.js-only { display: none; }
+html.js .js-only { display: inline-block; }
+.lang { text-align: center; font-size: .9rem; opacity: .8; }

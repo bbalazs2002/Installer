@@ -67,7 +67,7 @@ export async function run(admin, argv) {
     'rotate-key': () => admin.rotateKey(),
   };
   const action = table[key];
-  if (!action) throw new AuthError(`Ismeretlen parancs: ${key}`, 'usage');
+  if (!action) throw new AuthError(`Unknown command: ${key}`, 'usage');
   return action();
 }
 

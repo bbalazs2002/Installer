@@ -87,7 +87,8 @@ describe('http', { skip }, () => {
     assert.match(response.headers.get('content-security-policy'), /default-src 'self'/);
     assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/);
     assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
-    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    // 'no-referrer' would make browsers send 'Origin: null' on form posts, and every form would fail.
+    assert.equal(response.headers.get('referrer-policy'), 'same-origin');
     const text = await response.text();
     assert.ok(!/<script(?![^>]*\bsrc=)/.test(text), 'no inline script');
     assert.ok(!/https?:\/\/(?!127)/.test(text.replace(/http:\/\/127\.0\.0\.1:\d+/g, '')), 'no external resource');
@@ -238,6 +239,71 @@ describe('http', { skip }, () => {
     assert.equal((await r.text()).match(/<code>/g).length, 10);
     r = await b.go(ui, path);
     assert.equal(r.status, 404, 'the link is used up');
+  });
+
+  test('a form post with Origin: null is refused, the real origin is accepted', async () => {
+    const b = new Browser();
+    await b.go(ui, '/login');
+    const post = (origin) =>
+      b.go(ui, '/login/check', { method: 'POST', json: { email: 'a@b.test', password: 'x' }, headers: { 'x-csrf-token': b.csrf, origin } });
+    assert.equal((await post('null')).status, 403);
+    assert.equal((await post(new URL(ui).origin)).status, 200);
+  });
+
+  test('the pages are English by default and Hungarian on request', async () => {
+    const b = new Browser();
+    let text = await (await b.go(ui, '/login')).text();
+    assert.match(text, /<html lang="en">/);
+    assert.match(text, /<h1>Sign in<\/h1>/);
+    const switched = await b.go(ui, '/lang/hu?next=%2Flogin');
+    assert.equal(switched.status, 303);
+    assert.equal(switched.headers.get('location'), '/login');
+    text = await (await b.go(ui, '/login')).text();
+    assert.match(text, /<html lang="hu">/);
+    assert.match(text, /<h1>Belépés<\/h1>/);
+    assert.equal((await b.go(ui, '/lang/xx')).status, 404);
+    assert.equal((await b.go(ui, '/lang/en?next=%2F%2Fevil.example.test')).headers.get('location'), '/profile');
+  });
+
+  test('setup: the password is checked before the authenticator is shown, nothing is used up', async () => {
+    const made = await world.admin.userAdd({ email: 'web5@example.test', name: 'Dani' });
+    const path = new URL(made.link).pathname;
+    const b = new Browser();
+    const text = await (await b.go(ui, path)).text();
+    assert.match(text, /data-step="two"/);
+    assert.match(text, /\/static\/setup\.js/);
+    const secret = /name="secret" value="([A-Z2-7]+)"/.exec(text)[1];
+    const tag = /name="tag" value="([^"]+)"/.exec(text)[1];
+    const check = async (fields) => {
+      const r = await b.go(ui, `${path}/check`, { method: 'POST', json: fields, headers: { 'x-csrf-token': b.csrf } });
+      return { status: r.status, body: await r.json() };
+    };
+    let r = await check({ step: 'password', password: 'short', password2: 'short' });
+    assert.equal(r.body.ok, false);
+    assert.equal(r.body.field, 'bad_password');
+    assert.match(r.body.error, /at least 12 characters/);
+    r = await check({ step: 'password', password: PASSWORD, password2: 'something else entirely' });
+    assert.match(r.body.error, /do not match/);
+    r = await check({ step: 'password', password: PASSWORD, password2: PASSWORD });
+    assert.deepEqual(r.body, { ok: true });
+    r = await check({ step: 'all', password: PASSWORD, password2: PASSWORD, secret, tag, code: '000000' });
+    assert.equal(r.body.field, 'bad_code');
+    const { totpCode, totpStep } = await import('../src/crypto.js');
+    r = await check({ step: 'all', password: PASSWORD, password2: PASSWORD, secret, tag, code: totpCode(secret, totpStep()) });
+    assert.deepEqual(r.body, { ok: true });
+    // The checks used nothing up: the form still works, and a Hungarian visitor gets Hungarian errors.
+    await b.go(ui, '/lang/hu');
+    r = await check({ step: 'password', password: 'short', password2: 'short' });
+    assert.match(r.body.error, /legalább 12 karakter/);
+    assert.equal((await b.go(ui, path)).status, 200);
+    assert.equal((await b.go(ui, `${path}/check`, { method: 'POST', json: { step: 'password' } })).status, 403);
+  });
+
+  test('the authenticator profile is named after the domain, unless TOTP_ISSUER says otherwise', async () => {
+    const made = await world.admin.userAdd({ email: 'web6@example.test', name: 'Emil' });
+    const text = await (await new Browser().go(ui, new URL(made.link).pathname)).text();
+    assert.equal(running.config.issuer, '127.0.0.1');
+    assert.ok(text.includes('<svg'));
   });
 
   test('the client address: X-Forwarded-For is believed only from a trusted proxy', async () => {

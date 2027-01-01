@@ -17,10 +17,10 @@ function serve(handler, label) {
       if (error instanceof HttpError) {
         send(res, new Reply(error.status, error.message, { 'Content-Type': 'text/plain; charset=utf-8' }));
       } else if (error?.busy) {
-        send(res, new Reply(503, 'A szolgáltatás most túlterhelt, próbáld újra.', { 'Retry-After': '5', 'Content-Type': 'text/plain; charset=utf-8' }));
+        send(res, new Reply(503, 'The service is busy, try again.', { 'Retry-After': '5', 'Content-Type': 'text/plain; charset=utf-8' }));
       } else {
         console.error(`[${label}] ${req.method} ${req.url.split('?')[0]}:`, error);
-        send(res, new Reply(500, 'Belső hiba.', { 'Content-Type': 'text/plain; charset=utf-8' }));
+        send(res, new Reply(500, 'Internal error.', { 'Content-Type': 'text/plain; charset=utf-8' }));
       }
     }
   });
