@@ -45,7 +45,9 @@ def build(name: str, output: Path) -> Path:
     (output / "module.json").write_bytes(descriptor_path.read_bytes())
     builder = module / "build_assets.py"
     if builder.is_file():
-        subprocess.run([sys.executable, str(builder), str(output.resolve())], check=True, cwd=module)
+        subprocess.run(
+            [sys.executable, str(builder), str(output.resolve())], check=True, cwd=module
+        )
     for extra in descriptor.get("files", []):
         if (output / extra).is_file():
             continue  # made by build_assets.py
