@@ -383,7 +383,7 @@ module tag is never taken for a core release). Assets:
 
 | Asset | Content |
 |---|---|
-| `module.json` | the descriptor: `name`, `version` (equal to the tag), `title`, `description`, `api` (the contract version, now `1`), `entry` (`package:attribute`, e.g. `installer_database:MODULE`), `code` (the archive name, `<name>.pyz`), `dependsOn` (`{ "other": ">=1.0,<2" }`) and `files` (extra asset names) |
+| `module.json` | the descriptor: `name`, `version` (equal to the tag), `title`, `description`, `api` (the contract version the module was written for: `1` or `2`), `entry` (`package:attribute`, e.g. `installer_database:MODULE`), `code` (the archive name, `<name>.pyz`), `dependsOn` (`{ "other": ">=1.0,<2" }`) and `files` (extra asset names) |
 | `<name>.pyz` | the module's Python code, a zip with the package `installer_<name>` (loaded by `zipimport`) |
 | other files | those named in `files` |
 | `SHA256SUMS` | the sums of all the files above; verified before anything is installed |
@@ -393,7 +393,7 @@ in use; a module counts as installed when `current/module.json` is valid. The tw
 are kept. A module's own data lives next to them (the database module: `database/data`,
 `database/dumps`, ...).
 
-**The contract** (`installer/modulecontract.py`, `MODULE_API = 1`): the entry point is an instance
+**The contract** (`installer/modulecontract.py`, `MODULE_API = 2`; the core also accepts modules written for `1`): the entry point is an instance
 of a subclass of `Module` whose hooks all have do-nothing defaults:
 
 - lifecycle: `install`, `update`, `remove(purge, final_backup)`, `status`, `ready`,
@@ -401,12 +401,12 @@ of a subclass of `Module` whose hooks all have do-nothing defaults:
 - command line and menu: `register_install_options`, `register_app_options`, `register_cli`,
   `run_cli`, `menu`;
 - applications: `parse_config`, `describe`, `precheck`, `provision`, `compose_env`,
-  `dump_series`, `backup`, `restore`, `rotatable_secrets`, `rotate_secrets`, `reconfigure` and
+  `dump_series`, `backup`, `restore`, `rotatable_secrets`, `rotate_secrets`, `reconfigure`, `apply_release` (API 2) and
   `deprovision(keep_data)` (called when an application is removed). What a module keeps for an
   application is a JSON record in the application's `.install.json` (`modules.<name>`), never a
   secret.
 
-A module is refused if its `api` is not the core's, if a dependency is missing or does not fit,
+A module is refused if its `api` is not one the core supports (`SUPPORTED_APIS`: 1 and 2; a module of API 2 on an older core is refused with "update the installer first"), if a dependency is missing or does not fit,
 or if its name is one of the core's own commands. The core never imports a module package.
 
 **How the core calls the per-application hooks.**
@@ -424,6 +424,27 @@ or if its name is one of the core's own commands. The core never imports a modul
   module's variables stay read-only unless it says otherwise. The module validates the value
   (raising `ModuleError` refuses it) and returns what is written: a `Provision` (its `env` goes
   into `.env.production`, its `record` replaces the module's record) or `None` for "as typed".
+
+**Release files for a module (API 2).** The module, not the core, says which release files of
+the application it needs: its parsed config may have an `asset_names` property (plain file names,
+default none), read from the module's own section of `deploy.json` (an `auth` section names its
+theme archive, for example). After the module is installed and its section checked, and after the
+user confirmed the plan, the core downloads each file into the staging folder and verifies it
+against `SHA256SUMS`. A name must be a plain file name that is not `deploy.json`, `SHA256SUMS`, the
+compose file, the migration list or an image; two modules may not ask for the same file; at most 8
+files per module, 32 MiB each; the release must carry the file and its sum. Any of this failing
+stops the run before the application is touched. The files are kept in the release folder
+(`releases/<version>/modules/<module>/`), so they go with the release and a rollback can give them
+back. `AppRequest.assets` maps the name to the downloaded file; the path is valid only during the
+call (read the content, do not keep the path). The module file list is not part of the plan.
+
+- `provision` (new installation, or first use on an update) receives the files.
+- `apply_release(request)` runs for modules that already hold a record of the application, on
+  every update or reinstall (after the backup, before the new release is activated), and again
+  when a release is rolled back to (with that release's stored files; an automatic rollback after
+  a failed update does it best effort and only logs a problem). It must be idempotent. A
+  `ModuleError` stops an update or a rollback before anything is switched. It returns `None`
+  (record unchanged) or a `Provision` (new record, `env` added to `.env.production`).
 
 **How modules reach each other.** One way only, and the same for every module: a module may use
 the modules listed in its own `dependsOn`, as a *consumer*, exactly like an application does.

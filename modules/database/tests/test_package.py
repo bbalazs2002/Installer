@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from installer.modulecontract import MODULE_API, ModuleDescriptor
+from installer.modulecontract import SUPPORTED_APIS, ModuleDescriptor
 
 ROOT = Path(__file__).resolve().parent.parent.parent.parent
 MODULE = ROOT / "modules" / "database"
@@ -35,7 +35,7 @@ class PackageTests(unittest.TestCase):
         descriptor = ModuleDescriptor.load(MODULE / "module.json")
         descriptor.check_api()
         self.assertEqual(descriptor.name, "database")
-        self.assertEqual(descriptor.api, MODULE_API)
+        self.assertIn(descriptor.api, SUPPORTED_APIS)
         self.assertEqual(descriptor.version.major, 1)
 
     def test_the_built_archive_loads_without_the_source_tree(self) -> None:

@@ -58,6 +58,7 @@ from .state import (
     save_installs,
     upsert_install,
 )
+from .validators import is_asset_name
 from .versions import Version
 from .volumebackup import VolumeBackups
 from .volumemigrate import MigrationError, copy_into
@@ -75,6 +76,8 @@ from .volumes import (
 )
 
 GIB = 1024**3
+MODULE_ASSET_MAX_BYTES = 32 * 1024 * 1024  # one release file a module asked for
+MODULE_ASSET_MAX_COUNT = 8  # how many files one module may ask for
 MIB = 1024**2
 CHECK_PLACEHOLDER_NETWORK = "installer-check"
 CONTRACT_ASSETS = (
@@ -295,6 +298,8 @@ class _Run:
     stopped_up: list[str] | None = None  # which services to start again (None: all)
     # Optional services the operator stopped; they stay stopped through the update.
     stopped_services: tuple[str, ...] = ()
+    # Release files the modules asked for, downloaded into the staging folder.
+    assets: dict[str, dict[str, Path]] = field(default_factory=dict)
 
     @property
     def image_refs(self) -> tuple[str, ...]:
@@ -507,6 +512,7 @@ class Installer:
             directory.mkdir(parents=True, exist_ok=True)
 
         staging = self._stage(job, layout, version)
+        run.assets = self._fetch_module_assets(job, run, staging)
         self._review_compose(run, staging)
         try:
             self._configure_env(run)
@@ -547,6 +553,57 @@ class Installer:
                 image_path.unlink(missing_ok=True)
                 raise
         return staging
+
+    def _fetch_module_assets(
+        self, job: InstallJob, run: _Run, staging: Path
+    ) -> dict[str, dict[str, Path]]:
+        """Download the release files the modules named (``asset_names``) into
+        ``staging/modules/<module>/``, checked against ``SHA256SUMS``.
+
+        Runs after the modules are installed and their sections parsed, because only a module
+        knows what it needs. Nothing of the application has changed yet when this fails.
+        """
+        wanted = self.modules.asset_names(run.manifest)
+        if not wanted:
+            return {}
+        manifest, meta = run.manifest, job.meta
+        taken = {MANIFEST_ASSET, SUMS_ASSET, manifest.compose_file}
+        if manifest.migrations_asset is not None:
+            taken.add(manifest.migrations_asset)
+        taken.update(image.asset for image in manifest.images)
+        claimed: dict[str, str] = {}
+        found: dict[str, dict[str, Path]] = {}
+        for module, names in wanted.items():
+            if len(set(names)) > MODULE_ASSET_MAX_COUNT:
+                raise ReleaseError(
+                    f"The module {module} asks for more than {MODULE_ASSET_MAX_COUNT} release files."
+                )
+            folder = staging / "modules" / module
+            for name in dict.fromkeys(names):
+                if not is_asset_name(name) or name in taken:
+                    raise ReleaseError(
+                        f"The module {module} asks for {name!r}, which is not a file it may use."
+                    )
+                if name in claimed:
+                    raise ReleaseError(
+                        f"The modules {claimed[name]} and {module} both ask for the file {name}."
+                    )
+                claimed[name] = module
+                asset = job.release.asset(name)
+                if asset is None:
+                    raise ReleaseError(
+                        f"The release has no {name} asset, which the module {module} needs."
+                    )
+                if asset.size > MODULE_ASSET_MAX_BYTES:
+                    raise ReleaseError(
+                        f"{name} is larger than {MODULE_ASSET_MAX_BYTES // (1024 * 1024)} MiB, "
+                        f"too large for the module {module}."
+                    )
+                folder.mkdir(parents=True, exist_ok=True)
+                found.setdefault(module, {})[name] = self._download_verified(
+                    job.repo, job.release, name, folder, meta.sums
+                )
+        return found
 
     def _review_compose(self, run: _Run, staging: Path) -> None:
         manifest = run.manifest
@@ -721,7 +778,9 @@ class Installer:
         manifest = run.manifest
         if manifest.modules:
             if run.kind is PlanKind.NEW:
-                provisioned = self.modules.provision(manifest, run.layout.env_file)
+                provisioned = self.modules.provision(
+                    manifest, run.layout.env_file, assets=run.assets
+                )
                 run.records = provisioned.records
                 return
             assert run.prior is not None
@@ -729,10 +788,19 @@ class Installer:
             first = self.modules.newly_used(manifest, run.records)
             if first:
                 # An update that makes the application use a module for the first time.
-                provisioned = self.modules.provision(manifest, run.layout.env_file, only=first)
+                provisioned = self.modules.provision(
+                    manifest, run.layout.env_file, only=first, assets=run.assets
+                )
                 run.records.update(provisioned.records)
         if run.kind is not PlanKind.NEW and run.prior is not None:
             self._backup_data(run, run.prior)
+            if manifest.modules:
+                # The modules that already had the application apply what this release carries
+                # (after the backup, before anything is activated: an error stops the update).
+                existing = {k: v for k, v in run.records.items() if k in run.prior.modules}
+                run.records.update(
+                    self.modules.apply_release(manifest, existing, run.layout.env_file, run.assets)
+                )
 
     def _backup_data(self, run: _Run, prior: InstallInfo) -> None:
         """Back up the modules' data and the data volumes of the installed release before
@@ -1238,6 +1306,7 @@ class Installer:
                     backups_dir=layout.backups,
                     now=d.clock(),
                 )
+        self._apply_prior_release(run, prior_manifest, prior, prior_dir)
         self._write_compose_env(
             layout, prior_manifest, prior_version, prior.port or run.port, prior.modules
         )
@@ -1261,6 +1330,34 @@ class Installer:
             f"Starting {run.version} failed; the previous release ({prior.version}) "
             "was restored and is running."
         )
+
+    @staticmethod
+    def _stored_assets(manifest: Manifest, release_dir: Path) -> dict[str, dict[str, Path]]:
+        """The module files a release folder keeps (``modules/<module>/<file>``)."""
+        found: dict[str, dict[str, Path]] = {}
+        for module, names in AppModules.asset_names(manifest).items():
+            for name in names:
+                path = release_dir / "modules" / module / name
+                if path.is_file():
+                    found.setdefault(module, {})[name] = path
+        return found
+
+    def _apply_prior_release(
+        self, run: _Run, prior_manifest: Manifest, prior: InstallInfo, prior_dir: Path
+    ) -> None:
+        """After a failed update: give the modules the previous release's files again, so what
+        they hold matches the release that runs. Best effort: a problem is only logged."""
+        try:
+            self.modules.apply_release(
+                prior_manifest,
+                prior.modules,
+                run.layout.env_file,
+                self._stored_assets(prior_manifest, prior_dir),
+            )
+        except InstallerError as exc:
+            self.d.log.warning(
+                f"A module could not apply the previous release's files again: {exc}"
+            )
 
     def _finalize(self, run: _Run, release_dir: Path) -> InstallResult:
         d, layout, manifest = self.d, run.layout, run.manifest
@@ -1620,7 +1717,16 @@ class Installer:
             )
         try:
             self._backup_data(run, info)
-            self._write_compose_env(layout, manifest, version, port, info.modules)
+            resolved = self.modules.resolve(manifest, strict=False)
+            run.records.update(
+                self.modules.apply_release(
+                    resolved,
+                    run.records,
+                    layout.env_file,
+                    self._stored_assets(resolved, release_dir),
+                )
+            )
+            self._write_compose_env(layout, manifest, version, port, run.records)
         except BaseException:
             self._start_stopped_again(run)
             raise

@@ -22,6 +22,9 @@ from .modulecontract import AppRequest, ModuleError
 from .modulehost import ModuleHost
 from .state import InstallInfo
 
+# The release files of an application that modules asked for: module -> {name: path}.
+ModuleAssets = Mapping[str, Mapping[str, Path]]
+
 
 @dataclass
 class Provisioned:
@@ -94,12 +97,34 @@ class AppModules:
     # ------------------------------------------------------------------ hooks
 
     def _request(
-        self, name: str, manifest: Manifest, records: Mapping[str, Mapping[str, Any]]
+        self,
+        name: str,
+        manifest: Manifest,
+        records: Mapping[str, Mapping[str, Any]],
+        assets: ModuleAssets | None = None,
     ) -> AppRequest:
         assert self._host is not None
         return self._host.request(
-            name, manifest.name, manifest.module_configs.get(name), records.get(name)
+            name,
+            manifest.name,
+            manifest.module_configs.get(name),
+            records.get(name),
+            (assets or {}).get(name),
         )
+
+    @staticmethod
+    def asset_names(manifest: Manifest) -> dict[str, tuple[str, ...]]:
+        """The release files each module of the application asked for (module -> names).
+
+        The module says which files it needs (``asset_names`` of its parsed section); the core
+        only knows they exist. Modules that ask for nothing are left out.
+        """
+        found: dict[str, tuple[str, ...]] = {}
+        for name, config in manifest.module_configs.items():
+            names = tuple(getattr(config, "asset_names", ()) or ())
+            if names:
+                found[name] = names
+        return found
 
     def describe(
         self, manifest: Manifest, records: Mapping[str, Any] | None
@@ -145,7 +170,11 @@ class AppModules:
         return problems
 
     def provision(
-        self, manifest: Manifest, env_path: Path, only: Sequence[str] | None = None
+        self,
+        manifest: Manifest,
+        env_path: Path,
+        only: Sequence[str] | None = None,
+        assets: ModuleAssets | None = None,
     ) -> Provisioned:
         """Provision the modules of a new installation, or with ``only`` just those."""
         result = Provisioned()
@@ -154,10 +183,37 @@ class AppModules:
                 continue
             assert self._host is not None
             module = self._host.module(use.name)
-            outcome = module.provision(self._request(use.name, manifest, {}))
+            outcome = module.provision(self._request(use.name, manifest, {}, assets))
             update_env_file(env_path, outcome.env)
             result.records[use.name] = outcome.record
         return result
+
+    def apply_release(
+        self,
+        manifest: Manifest,
+        records: Mapping[str, Mapping[str, Any]],
+        env_path: Path,
+        assets: ModuleAssets,
+    ) -> dict[str, dict[str, Any]]:
+        """Let every module that already holds a record apply what the release carries for it.
+
+        Returns the records the modules replaced (name -> new record). A module's
+        :class:`ModuleError` is not caught: the caller decides whether it stops the run.
+        """
+        changed: dict[str, dict[str, Any]] = {}
+        if self._host is None:
+            return changed
+        for use in manifest.modules:
+            if use.name not in records or use.name not in manifest.module_configs:
+                continue
+            outcome = self._host.module(use.name).apply_release(
+                self._request(use.name, manifest, records, assets)
+            )
+            if outcome is None:
+                continue
+            update_env_file(env_path, outcome.env)
+            changed[use.name] = dict(outcome.record)
+        return changed
 
     def compose_env(self, records: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
         values: dict[str, str] = {}
