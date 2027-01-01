@@ -1,0 +1,11 @@
+{
+  "name": "database",
+  "version": "1.0.0",
+  "title": "Database",
+  "description": "The shared PostgreSQL server: its container, its data, the restricted dbviewer login, and a database with its own user for every application that asks for one.",
+  "api": 1,
+  "entry": "installer_database:MODULE",
+  "code": "database.pyz",
+  "dependsOn": {},
+  "files": []
+}

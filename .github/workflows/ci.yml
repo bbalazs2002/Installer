@@ -44,9 +44,17 @@ jobs:
         run: mypy
 
       - name: Tests (unit, integration, real Docker and real whiptail)
-        run: python -m unittest discover -s tests -t . -v
+        run: python -m unittest discover -s core/tests -t core -v
+
+      - name: Module tests (the database module, in a process of its own)
+        run: python -m unittest discover -s modules/database/tests -t modules/database -v
 
       - name: Build the zipapp and smoke-test it
         run: |
           python scripts/build_pyz.py dist/installer.pyz
           python dist/installer.pyz --version
+
+      - name: Build the database module and check its assets
+        run: |
+          python scripts/build_module.py database dist/database
+          (cd dist/database && sha256sum --check SHA256SUMS)

@@ -15,9 +15,14 @@ standard library and tools the server already has (`whiptail`, `openssl`, `docke
 - **On failure, recovery only with confirmation** (it never rolls back on its own).
 - **Available updates** list (also checked when the menu opens).
 - **A `.env.production` wizard**, secret generation, an encrypted **vault**, secret rotation.
-- **Database** in a shared Postgres: creation (SCRAM), a backup before every update, restore.
-  The installer also **owns the Postgres container itself** (status, localhost access, a
-  restricted login for outside tools), see [The shared database](#the-shared-database).
+- **Modules.** The installer itself (the *core*) is small; what an application can ask for
+  beyond Docker comes as **modules** that the core downloads, verifies, installs, updates and
+  removes by itself (`installer modules ...`). You install only the core by hand. The first
+  module is **`database`**: a shared Postgres (creation with SCRAM, a backup before every update,
+  restore, the container itself with its localhost access and a restricted login for outside
+  tools), see [Modules](#modules) and [The database module](#the-database-module).
+- **Removing** an application (`installer remove`), with an explicit choice about its data, a
+  plan on the screen and the name typed, see [Removing](#removing-an-application-or-a-module).
 - **Data volumes** (bind directories below the application's own folder, which may be links or
   mount points to another disk): every volume is archived
   (`.tar.gz`) together with the database dump before each update, can be restored, and the
@@ -128,7 +133,7 @@ To keep the installer's files somewhere else than next to `installer.pyz`, use `
 ## Data on another disk
 
 Nothing forces everything onto one drive. Create what you want on another disk **before** the
-first installation (or `installer db setup`), as the user that runs the installer, and the
+first installation (or `installer modules install database`), as the user that runs the installer, and the
 installer uses it as it is; it never creates what a link points to (a link to a missing directory
 is reported):
 
@@ -157,14 +162,20 @@ Installer — main menu
  Passwords and .env
  Roll back to a previous version
  Backups (database and volumes: back up, restore, delete old)
+ Remove an application
  Status
  Services (stop / start optional ones)
- Database (shared Postgres container)
+ Modules (install, update, remove)
  Logs
  Settings (GitHub token, known repositories)
  Update the installer
  Quit
 ```
+
+The main menu holds only the core's own operations. *Modules* lists **all modules** (with their
+latest versions, to install) and the **installed modules** (information, the module's own menu,
+update, remove); the database module's menu (container, restart, viewer password, ...) is
+there.
 
 On every screen **Esc** or **Back** goes one step back. In the scrollable text boxes (log, plan,
 diff) press **Tab** to jump to the *OK* button, then Enter closes the box.
@@ -181,7 +192,7 @@ operations; the difference is only who answers the questions. There is no `--yes
 | `installer plan <owner/repo> <version> <target>` | print the plan; changes nothing (for an installed application it may run a read-only throw-away container to measure the volumes) |
 | `installer updates` | list the available updates |
 | `installer update <app>` or `--all` `[--to VERSION] [--json]` | update unattended (strict mode) |
-| `installer install <owner/repo> <version\|latest> <target> [--env-file F] [--port N] [--db-container C] [--db-name N] [--db-user U]` | a new installation |
+| `installer install <owner/repo> <version\|latest> <target> [--env-file F] [--port N] [--install-modules] [--database-container C] [--database-name N] [--database-user U]` | a new installation (the `--database-*` switches are the database module's) |
 | `installer rollback <app> <version> --confirm DOWNGRADE` | go back to an earlier release |
 | `installer backup <app> --stop-app\|--live [--json]` | back up the database and the data volumes |
 | `installer backups <app> [--json]` | list the backup sets |
@@ -190,12 +201,27 @@ operations; the difference is only who answers the questions. There is no `--yes
 | `installer env list <app> [--json]` | the variables of an application, secrets masked |
 | `installer env set <app> NAME --stdin [--restart]` | set one variable, the value read from stdin |
 | `installer service <app> <service> stop\|start\|restart\|status [--json]` | control one optional service of a multi-service application; the choice survives updates |
-| `installer db status [--json]` | the state of the shared Postgres container (read-only) |
-| `installer db setup [--port N] [--image I] [--pull-image] [--container C] [--confirm RECREATE]` | take over (or create) the container, publish it on localhost, set up the viewer |
-| `installer db start\|restart` / `db stop --confirm STOP` | control the container |
-| `installer db migrate-data [--confirm MIGRATE]` | move the server's data into `database/data` (dump, stop, copy, start; the old volume stays) |
-| `installer db viewer-password [--rotate]` | print (or renew) the password of the outside login |
+| `installer remove <app> --keep-data\|--delete-data [--final-backup DIR] [--delete-images] [--dry-run] --confirm <app>` | remove an application (see [Removing](#removing-an-application-or-a-module)) |
+| `installer modules list [--json]` / `info <name>` | the modules with their latest and installed versions / one module in detail |
+| `installer modules install <name> [--version V] [module options]` | download, verify and install a module (and the modules it depends on) |
+| `installer modules update <name>\|--all [--yes]` | update a module (lists what it interrupts; the old release is put back on failure) |
+| `installer modules remove <name> [--purge] [--final-backup DIR] --confirm <name>` | remove a module (refused while something uses it; its data stays unless `--purge`) |
+| `installer database status [--json]` | the state of the shared Postgres container (read-only) |
+| `installer database reconfigure [--port N]` | apply the container's definition again (e.g. another localhost port) |
+| `installer database start\|restart` / `stop --confirm STOP` | control the container |
+| `installer database migrate-data [--confirm MIGRATE]` | move the server's data into `database/data` (dump, stop, copy, start; the old volume stays) |
+| `installer database viewer-password [--rotate]` | print (or renew) the password of the outside login |
 | `installer self-update [--check] [--json]` | update `installer.pyz` itself |
+
+The commands of a module are `installer <module> <command>`; they exist once the module is
+installed (`installer <module> --help` lists them). The names of the core's own commands cannot be
+used by a module. The old `installer db ...` commands are gone: there is no alias.
+
+A word that is not a command is explained: if it is the name of a module that exists but is not
+installed (for example `installer database status` before `modules install database`), the
+message says so and prints the command that installs it; a typo (`installer databse`) gets the
+closest module or command as a suggestion. The list of modules is read from GitHub only for
+such a word; without a token or a connection the message says that it could not be read.
 
 Exit codes: `0` success, `1` failure, `2` cancelled by the user, `3` a prerequisite is missing,
 `4` a person has to decide (a command that runs unattended stopped before changing anything).
@@ -235,8 +261,10 @@ from `--env-file` (lines like `NAME='value'`; a name the release does not declar
 the defaults and generated secrets fill the rest (a required value nobody supplied is an
 error). The database is created with a generated
 password that lives only in `.env.production`: unlike the menu, a command has no vault. It uses
-the only running Postgres container (or `--db-container`) and never reuses a database or role
-that exists. A release with data volumes or risky compose lines needs the menu for its first
+the only running Postgres container (or `--database-container`) and never reuses a database or
+role that exists. A module the application needs that is not installed yet is installed only with
+`--install-modules`, and only if that needs no decision (for the database module: a Postgres
+container is already running, or you installed the module yourself before). A release with data volumes or risky compose lines needs the menu for its first
 installation.
 
 **`env set`** reads the value from stdin so that it never shows up in the process list. It
@@ -264,29 +292,32 @@ esac
 Only one run at a time changes anything (a lock in the installer directory); a command that
 finds it taken fails at once instead of waiting.
 
-## The shared database
+## The database module
 
-The applications share one Postgres container. Up to 0.4 the installer only *used* a container
-somebody had started by hand; since 0.5 it **owns** it:
+The `database` module is the first (and, with the core, the only shipped) module: it installs with
+`installer modules install database`. The applications share one Postgres container. Up to 0.4
+the installer only *used* a container somebody had started by hand; since 0.5 it **owns** it:
 
 - **Definition.** `database/docker-compose.yml`, `compose.env` (the administrator password, 600)
-  and `database.json` live in the installer directory. `installer db setup` writes them, and
+  and `database.json` live in the installer directory. `installer modules install database` writes them (and `installer database reconfigure` applies them again), and
   the container is started from them (restart policy `unless-stopped`, a health check).
 - **Taking over a running container.** The container is described from `docker inspect` (image,
   data volume or directory, networks and aliases, `POSTGRES_*` variables, command), a full
   `pg_dumpall` is saved in `database/dumps/`, then the container is stopped, renamed
   `<name>-replaced-<time>` (kept, stopped, so it can be started again; remove it yourself when all
   is well) and recreated with the **same data**. The applications lose their connection for a
-  moment. It needs the typed word `RECREATE` (menu, or `--confirm RECREATE`). If the new
-  container does not start, the old one is started again. With no Postgres container at all,
-  `--image postgres:16` creates a new one (data in `database/data`, network
-  `shared-infra`); the image must be on the server, or `--pull-image` downloads it (the only image
-  the installer ever pulls).
+  moment. It needs the typed word `RECREATE` (menu, or `modules install database --confirm
+  RECREATE`). If the new container does not start, the old one is started again. With no Postgres
+  container at all, a new one is created (data in `database/data`, network `shared-infra`): the
+  menu asks for the image (default `postgres:17-alpine`) and whether to download it, a script
+  passes `--image postgres:16` and, if the image is not on the server, `--pull-image` (the only
+  image the installer ever pulls). `--container NAME` picks which running container to take over
+  and `--port N` the localhost port.
 - **Where the data lives.** In the installer's folder: `database/data/pgdata` (the server's
   files are one level below the mounted directory, so the `lost+found` of a mounted disk does not
   bother `initdb`). `database/data` may be a link or a mount point you made by hand, so the
   database can sit on a big hard disk. A container taken over from an older setup keeps its old
-  volume or directory until you run **`installer db migrate-data`** (menu *Database*): it makes a
+  volume or directory until you run **`installer database migrate-data`** (menu *Modules* > *Database*): it makes a
   full dump, stops the database, copies the data into `database/data/pgdata` (owners kept), starts
   the container from there and leaves the old volume where it is (remove it yourself). It needs the
   typed word `MIGRATE` (or `--confirm MIGRATE`) and an empty `database/data/pgdata`. The status
@@ -301,11 +332,11 @@ somebody had started by hand; since 0.5 it **owns** it:
   superuser, cannot create databases or roles, has at most 5 connections and a time limit per
   statement (`statement_timeout` 60 s, `lock_timeout` 10 s, `idle_in_transaction_session_timeout`
   5 min). It can list databases and tables and run SQL, because it is made a member of the roles
-  that own the application databases **and the tables in them** (`installer db setup` and every new
+  that own the application databases **and the tables in them** (installing the module and every new
   application database do that); roles with a special attribute (superuser, createdb, ...) are
   never granted. Tables owned by such a role (or by the administrator) are opened for reading and
   changing rows, now and for what that role creates later, but `ALTER TABLE` stays with the owner. Its password is in
-  `database/viewer.password`, print it with `installer db viewer-password`. Like `compose.env`
+  `database/viewer.password`, print it with `installer database viewer-password`. Like `compose.env`
   (the administrator password) and `.env.production`, that file is **plain text** protected only by
   its mode (600): whoever can read the installer's files can read it.
 - **Take care.** `dbviewer` can change and delete the data of **every** application, so the
@@ -319,9 +350,13 @@ somebody had started by hand; since 0.5 it **owns** it:
   installer.pyz                    the installer (self-updating); next to it installer.pyz.previous
   repos.json                       known repositories
   installs.json                    the registry of installations (no secrets)
-  database/                        the shared Postgres container: docker-compose.yml, compose.env (600),
-                                   database.json, viewer.password (600), dumps/ (full dumps),
-                                   data/pgdata/ (the server's data; data/ may be a link or mount point)
+  database/                        the database module: releases/<version>/ and current (its code),
+                                   and the shared Postgres container it owns: docker-compose.yml,
+                                   compose.env (600), database.json, viewer.password (600), dumps/
+                                   (full dumps), data/pgdata/ (the server's data; data/ may be a
+                                   link or mount point)
+  <module>/releases/<version>/     every other module the same way (module.json, <module>.pyz)
+  removing/<app>.json              the marker of an interrupted removal
   vault-export.enc                 the default place of a vault export (menu: you can type another)
   vault/vault.enc                  encrypted vault (600)
   logs/YYYY-MM-DD.log              log (secrets masked)
@@ -339,7 +374,7 @@ somebody had started by hand; since 0.5 it **owns** it:
   backups/                         backups; may be a link or a mount point as well
   backups/<db>-<version>-<time>.dump          600  database backups
   backups/<volume>-<version>-<time>.tar.gz    600  data volume backups (same time as the dump)
-  .install.json                    installation record (no passwords)
+  .install.json                    installation record (no passwords; what each module keeps for the application is under `modules`)
 ```
 
 ## Security principles
@@ -361,11 +396,63 @@ somebody had started by hand; since 0.5 it **owns** it:
 - **No root:** the installer never calls `sudo`, and refuses to start as root.
 - **Recovery only with confirmation**; a database restore needs the database name typed in, a
   volume restore the application name, and a backup of the current state is always made first.
-- **Data is never deleted by the installer:** no `down -v`, no `docker volume rm`, no prune; the
-  release rotation removes only release directories and images. The one deletion inside a volume
-  is emptying it during a restore you confirmed. Compose files may mount only directories below the application's
+- **Data is deleted only when you ask for it:** updates, backups and restores never remove a
+  volume (no `docker volume rm`, no prune; the release rotation removes only release directories
+  and images; the one deletion inside a volume is emptying it during a restore you confirmed).
+  Only `installer remove --delete-data` deletes data, after the plan and the typed name, and it
+  never deletes a link or a mount point, only what is inside.
+- **Modules are verified like the installer:** a module's files are checked against its
+  `SHA256SUMS`, its release must match its tag and the contract version, and it runs with the
+  installer's own rights, so only install modules from the repository you trust. Compose files may mount only directories below the application's
   data directory (`shared/data`), as declared in `deploy.json` (not `docker.sock`, not other host
   paths, and no named Docker volumes in new releases).
+
+## Modules
+
+`installer modules list` shows what exists (the releases `<name>-v<version>` of the installer's
+repository) and what is installed. `installer modules install database` downloads the module,
+checks its sums, its contract version and its dependencies and puts it into
+`<installer directory>/database/releases/<version>/` (the `current` link switches only when
+everything is in place; a failed first installation leaves nothing behind). An application that
+needs a module (`modules` in its `deploy.json`) gets it installed first, after one confirmation.
+
+`installer modules update` shows what the update interrupts, asks, and puts the previous release
+back if the new one fails; `installer updates` also lists the modules that have a newer release,
+and `installer status` has a *Modules* block. A module cannot be removed while an application or
+another module uses it. Without `--purge` its data stays and is taken over when the module is
+installed again; `--purge` (the module's name typed, with a warning of what is destroyed, and an
+optional `--final-backup DIR`) deletes the data as well.
+
+Writing a module: see the contract in [docs/release-contract.md](docs/release-contract.md#6-modules)
+and `modules/database/` as the example (its own `module.json`, `src/installer_<name>/` and tests).
+
+## Removing an application or a module
+
+`installer remove <app>` (menu *Remove an application*) is irreversible, so it is built of
+guards:
+
+- **You must choose what happens to the data**: `--keep-data` or `--delete-data` (the menu asks).
+  There is no default.
+- **The plan comes first**: what is removed (containers and networks, program files, configuration,
+  the registry entry, the vault entries when the vault can be unlocked), what the modules do (the
+  database module takes a last dump when the data is kept, then drops the application's database
+  and role), where the data really is (the real path of links and mount points) and how big it is.
+  `--dry-run` shows only this.
+- **The name is typed** (`--confirm <app>` in a script; without it the command stops with exit
+  code 4 before changing anything).
+- **Kept data** (`--keep-data`) stays in `shared/data/...` and `backups/` with the last dump; the
+  folder counts as a prepared target, so installing the application again finds the data.
+- **Deleted data** (`--delete-data`, optionally `--final-backup DIR`, which archives the database
+  and the volumes there first): the *contents* of the data folders are deleted by a helper
+  container at each volume's own mount path (files a container created may belong to another
+  user). A **link or a mount point is never deleted**, only what is inside; the application's
+  folder goes only if it ends up empty and is neither.
+- **Interruptions**: the work is done in steps and remembered (`removing/<app>.json` in the
+  installer directory); the same command continues it, and the data choice cannot change then.
+- `--delete-images` removes the application's Docker images too.
+
+`installer modules remove` has the same spirit: it refuses while the module is in use, keeps the
+data unless `--purge`, and asks for the name.
 
 ## Making a project installable
 
@@ -381,10 +468,17 @@ Running needs only the Python standard library; development needs `ruff` and `my
 
 ```bash
 python -m pip install ruff mypy
-python -m unittest discover -s tests -t .      # all tests
-ruff check . && ruff format --check . && mypy  # static checks
-python scripts/build_pyz.py                    # dist/installer.pyz
+python -m unittest discover -s core/tests -t core                          # the core's tests
+python -m unittest discover -s modules/database/tests -t modules/database  # a module's tests
+ruff check . && ruff format --check . && mypy                              # static checks
+python scripts/build_pyz.py                                                # dist/installer.pyz
+python scripts/build_module.py database                                    # dist/database/
 ```
+
+The repository holds the core and the modules side by side: `core/` (the installer: `src/`,
+`tests/`), `modules/<name>/` (`module.json`, `src/installer_<name>/`, `tests/`) and `testsupport/`
+(the fakes the tests of both share). A module's tests run in a process of their own, and a test
+checks that the core never imports a module package.
 
 - The code is split like a small model-view: the operations live in `installer/commands/`
   (one function each, no UI), the menu (`flows_*.py`) and the command line (`cli.py`) only
@@ -403,8 +497,31 @@ python scripts/build_pyz.py                    # dist/installer.pyz
 
 ## Making a new release
 
-1. Change `__version__` in `src/installer/__init__.py`, update `CHANGELOG.md`, commit.
-2. `git tag vX.Y.Z && git push origin vX.Y.Z`.
-3. `release.yml` runs the whole CI, checks that the tag matches the version, builds
-   `installer.pyz` and creates the release with two assets: `installer.pyz` and `SHA256SUMS`.
-   Tags ending in `-rc.1` and the like are pre-releases; the self-update does not offer them.
+**The core.** 1. Change `__version__` in `core/src/installer/__init__.py`, update `CHANGELOG.md`,
+commit. 2. `git tag vX.Y.Z && git push origin vX.Y.Z`. 3. `release.yml` runs the whole CI, checks
+that the tag matches the version, builds `installer.pyz` and creates the release with two assets:
+`installer.pyz` and `SHA256SUMS`. Tags ending in `-rc.1` and the like are pre-releases; the
+self-update does not offer them.
+
+**A module.** 1. Change `version` in `modules/<name>/module.json`, commit. 2.
+`git tag <name>-vX.Y.Z && git push origin <name>-vX.Y.Z`. 3. `module-release.yml` runs the whole
+CI, checks that the tag matches `module.json`, builds the assets (`module.json`, `<name>.pyz`,
+`SHA256SUMS`) and creates the release. The core's self-update never takes such a release.
+
+The **major version** of the core and of the database module move together while the contract
+between them (`MODULE_API`) is the same: a new major version of either says that something
+incompatible changed.
+
+## Upgrading from 0.x
+
+1. `installer self-update` (to 1.0.0).
+2. `installer modules install database`. The container, its data and the applications'
+   databases are taken over as they are; nothing is recreated.
+3. `installer db ...` is now `installer database ...` (and `db setup` is `modules install
+   database` the first time and `database reconfigure` afterwards); `--db-*` of `install` is
+   `--database-*`.
+
+Installed applications keep working: their `deploy.json` (`schemaVersion` 1 or 2, with the
+top-level `database` key) is still read, and their `.install.json` is rewritten in the new shape
+(`modules.database`) the next time it is saved. New releases of an application should use
+`schemaVersion: 3` with `modules.database`.

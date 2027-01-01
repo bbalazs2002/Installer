@@ -17,7 +17,7 @@ import zipapp
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGE = ROOT / "src" / "installer"
+PACKAGE = ROOT / "core" / "src" / "installer"
 MAIN = "import sys\n\nfrom installer.cli import main\n\nsys.exit(main())\n"
 SHEBANG = "/usr/bin/env python3"
 

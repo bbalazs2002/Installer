@@ -34,7 +34,8 @@ The installer does **not edit** `docker-compose.deploy.yml`; it passes values to
 - `env_file: .env.production`: in the release directory the installer creates a symlink to
   `shared/.env.production`;
 - network: `networks: { db: { external: true, name: "${DB_NETWORK}" } }`, and the service joins the
-  `db` network. The installer takes `DB_NETWORK` from the chosen database container;
+  `db` network. The **database module** supplies `DB_NETWORK` (the network of the chosen database
+  container); an application that uses no module has no such variable;
 - port: `127.0.0.1:${PORT}:${PORT}` (bound to loopback only); `PORT` comes from `compose.env`;
 - `restart: unless-stopped`; a `healthcheck` is optional (the installer does its own health check).
 
@@ -176,25 +177,27 @@ the `mountPath` (for example `mountPath: /data` and `VOLUME /data/blobs` in the 
 Docker would have to create a mount point inside the read-only copy; give that path a volume of
 its own.
 
-## 3. `deploy.json` (`schemaVersion: 1` or `2`)
+## 3. `deploy.json` (`schemaVersion: 1`, `2` or `3`)
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "name": "investment",
   "displayName": "Investment",
-  "image": { "name": "investment" },
+  "images": [{ "name": "investment", "asset": "image.tar.gz" }],
   "compose": { "file": "docker-compose.deploy.yml", "projectName": "investment" },
   "port": { "default": 2570, "env": "PORT" },
   "health": { "path": "/healthz", "timeoutSeconds": 120, "versionField": "version" },
-  "database": {
-    "required": true,
-    "engine": "postgres",
-    "description": "The application stores its data in a Postgres database.",
-    "urlEnv": "DATABASE_URL",
-    "urlTemplate": "postgresql://{user}:{password}@{host}:{port}/{database}",
-    "defaultDatabase": "investment",
-    "defaultUser": "investment"
+  "modules": {
+    "database": {
+      "required": true,
+      "engine": "postgres",
+      "description": "The application stores its data in a Postgres database.",
+      "urlEnv": "DATABASE_URL",
+      "urlTemplate": "postgresql://{user}:{password}@{host}:{port}/{database}",
+      "defaultDatabase": "investment",
+      "defaultUser": "investment"
+    }
   },
   "migrations": { "listAsset": "migrations.txt" },
   "env": [
@@ -231,11 +234,22 @@ the installer hard-codes nothing and reads everything from the downloaded `deplo
 - **`health`**: `path` starts with `/`; the installer polls once a second up to `timeoutSeconds`
   and considers the start successful when the answer is 200 and the JSON field `versionField`
   equals the installed version.
-- **`database`**: if `required: false` or missing, the installer does not deal with a database.
-  `engine` is `postgres` only for now. The `description` (*why* it is needed) is shown before the
-  questions. Placeholders of `urlTemplate`: `{user}`, `{password}` (URL-encoded), `{host}`,
-  `{port}`, `{database}`. The `urlEnv` variable is filled in by the installer, so it **must not**
-  also be listed in `env[]`.
+- **`modules`** (`schemaVersion: 3`): the modules the application needs, each with the section
+  that module defines. A module is used when its section has `required: true`; a missing module
+  is installed before the installation (after one confirmation, or with `--install-modules` in a
+  script), and an installation whose module cannot be installed is refused. A section the module
+  does not accept is an error. The core only knows the contract of a module (see
+  [Modules](#6-modules)); what a section means is the module's business. The section of the
+  **`database`** module:
+  - if `required: false` or missing, the installer does not deal with a database. `engine` is
+    `postgres` only for now. The `description` (*why* it is needed) is shown before the
+    questions. Placeholders of `urlTemplate`: `{user}`, `{password}` (URL-encoded), `{host}`,
+    `{port}`, `{database}`. The `urlEnv` variable is filled in by the installer, so it **must
+    not** also be listed in `env[]`.
+  - **Before `schemaVersion: 3`** the same section was the top-level `database` key. Releases of
+    `schemaVersion` 1 and 2 (already installed ones included) keep working: the key is read as
+    `modules.database`. In a `schemaVersion: 3` release the top-level key is an error, and a
+    `modules` section needs `schemaVersion: 3`.
 - **`env[]`** items:
   - `name`, `description`, `default`;
   - `fixed`: a fixed value that is never asked;
@@ -261,6 +275,9 @@ the installer hard-codes nothing and reads everything from the downloaded `deplo
     the status screen say so);
   - `description`: shown in the plan.
   Names, `mountPath`s and `hostPath`s must be unique.
+- **`schemaVersion: 3`** adds `modules` and replaces the top-level `database` key (see above);
+  everything of version 2 stays. `images` is the usual way to name the image(s) of a version 3
+  release.
 - **`schemaVersion: 2`** adds the fields below. A release that uses any of them with
   `schemaVersion: 1` is rejected, and an installer older than 0.4.0 rejects every version 2
   release ("update the installer").
@@ -295,7 +312,7 @@ the installer hard-codes nothing and reads everything from the downloaded `deplo
 - **`postInstall`**: to-do items printed at the end of an installation.
 
 Unknown keys are accepted with a warning (forward compatibility), but a missing required field
-(`schemaVersion`, `name`, `image`, `port`, `health`) is an error. A `schemaVersion` above 2 is
+(`schemaVersion`, `name`, `image`, `port`, `health`) is an error. A `schemaVersion` above 3 is
 rejected ("update the installer").
 
 ## 4. Backups, restores and what is never deleted
@@ -317,9 +334,16 @@ again if the operation is cancelled. Every archive is read back completely befor
 - **Retention:** files older than a year can be deleted, **except that the newest file of each
   series (the database dumps; each volume) is always kept**, however old it is. The files of
   one set expire together.
-- The installer never runs `docker compose down -v`, `docker volume rm` or any prune, and the
-  `keep` rotation only removes release directories and images. The only deletion inside a
-  volume is emptying it during a restore the user confirmed.
+- Updates, backups and restores never delete a volume: no `docker volume rm`, no prune, and the
+  `keep` rotation only removes release directories and images. The only deletion inside a volume
+  is emptying it during a restore the user confirmed.
+- **Removing an application** (`installer remove`, menu *Remove an application*) is the one
+  operation that deletes data, and only if the user chose `--delete-data` (there is no default;
+  `--keep-data` leaves the data folders, the backups and a last database dump where they are),
+  saw the plan and typed the application's name. Only the *contents* of a data folder are deleted
+  (by a helper container, at the volume's own `mountPath`); a link or mount point itself is never
+  deleted, and the folder is removed only when it ends up empty and is neither. An interrupted
+  removal is continued by the same command.
 
 ## 5. What the application is expected to do
 
@@ -329,3 +353,49 @@ again if the operation is cancelled. Every archive is read back completely befor
   its package.
 - Run its database migrations at startup (`prisma migrate deploy` or similar); migrations only go
   forward, which is why the downgrade check exists.
+
+## 6. Modules
+
+The installer itself (the *core*) knows nothing about databases or other services. A **module**
+is a separately released piece of code that the core downloads, verifies, installs, updates and
+removes (`installer modules ...`). An application asks for modules in `deploy.json` (`modules`);
+a module can also have commands of its own (`installer <module> <command>`, for example
+`installer database restart`) and a menu (*Modules* > *Installed modules*).
+
+**Release of a module.** A GitHub release of the installer's repository whose tag is
+`<name>-v<semver>` (for example `database-v1.0.0`; the core's own tags stay `v<semver>`, and a
+module tag is never taken for a core release). Assets:
+
+| Asset | Content |
+|---|---|
+| `module.json` | the descriptor: `name`, `version` (equal to the tag), `title`, `description`, `api` (the contract version, now `1`), `entry` (`package:attribute`, e.g. `installer_database:MODULE`), `code` (the archive name, `<name>.pyz`), `dependsOn` (`{ "other": ">=1.0,<2" }`) and `files` (extra asset names) |
+| `<name>.pyz` | the module's Python code, a zip with the package `installer_<name>` (loaded by `zipimport`) |
+| other files | those named in `files` |
+| `SHA256SUMS` | the sums of all the files above; verified before anything is installed |
+
+**On disk.** `<installer directory>/<module>/releases/<version>/` and a link `current` to the one
+in use; a module counts as installed when `current/module.json` is valid. The two newest releases
+are kept. A module's own data lives next to them (the database module: `database/data`,
+`database/dumps`, ...).
+
+**The contract** (`installer/modulecontract.py`, `MODULE_API = 1`): the entry point is an instance
+of a subclass of `Module` whose hooks all have do-nothing defaults:
+
+- lifecycle: `install`, `update`, `remove(purge, final_backup)`, `status`, `ready`,
+  `install_blockers`, `impact_of_update`, `purge_warnings`;
+- command line and menu: `register_install_options`, `register_app_options`, `register_cli`,
+  `run_cli`, `menu`;
+- applications: `parse_config`, `describe`, `precheck`, `provision`, `compose_env`,
+  `dump_series`, `backup`, `restore`, `rotatable_secrets`, `rotate_secrets`, `reconfigure` and
+  `deprovision(keep_data)` (called when an application is removed). What a module keeps for an
+  application is a JSON record in the application's `.install.json` (`modules.<name>`), never a
+  secret.
+
+A module is refused if its `api` is not the core's, if a dependency is missing or does not fit,
+or if its name is one of the core's own commands. The core never imports a module package.
+
+**Lifecycle commands.** `installer modules list|info|install|update|remove`. `update` lists what
+it interrupts, asks, and puts the old release back if the new one fails. `remove` is refused while
+an application or another module uses the module; without `--purge` its data stays, `--purge`
+needs the module's name typed and shows what is destroyed, and `--final-backup DIR` saves a last
+dump first.
