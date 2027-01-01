@@ -1,0 +1,61 @@
+name: Module release
+
+# A tag like database-v1.0.0 runs the whole CI first. Only if it is green is a release created,
+# with the assets the core downloads:
+#   module.json    the descriptor
+#   <name>.pyz     the module's code
+#   SHA256SUMS     the sums of the files above
+
+on:
+  push:
+    tags: ["*-v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+
+      - name: The tag must match the module's descriptor
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          name="${TAG%%-v*}"
+          version="${TAG#*-v}"
+          descriptor="modules/$name/module.json"
+          test -f "$descriptor" || { echo "No module named $name." >&2; exit 1; }
+          declared=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['version'])" "$descriptor")
+          if [ "$declared" != "$version" ]; then
+            echo "Tag $TAG does not match the version in $descriptor ($declared)." >&2
+            exit 1
+          fi
+          echo "NAME=$name" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          python scripts/build_module.py "$NAME" "dist/$NAME"
+          cd "dist/$NAME"
+          sha256sum --check SHA256SUMS
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          flags=""
+          case "$TAG" in *-v*-*) flags="--prerelease" ;; esac
+          gh release create "$TAG" "dist/$NAME/module.json" "dist/$NAME/$NAME.pyz" \
+            "dist/$NAME/SHA256SUMS" --title "$TAG" --generate-notes --verify-tag $flags

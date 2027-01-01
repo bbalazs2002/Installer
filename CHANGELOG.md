@@ -1,10 +1,39 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
 
-- **Documentation brought in line with 0.6.x:** the contract describes the single bind form,
-  the helper mount at `mountPath` (and the `VOLUME`-below-`mountPath` limit) and the prepared
-  target folder; the README has `db migrate-data`, a "Data on another disk" section and the
+**Breaking.** The installer is split into a *core* and downloadable *modules*; the database
+support is now the first module. The major version says so, and it moves together with the
+`database` module's (also 1.0.0).
+
+- **Modules.** `installer modules list|info|install|update|remove`: modules are released as
+  `<name>-v<semver>` (assets `module.json`, `<name>.pyz`, `SHA256SUMS`), downloaded, verified
+  and installed by the core into `<installer dir>/<module>/releases/<version>/` (+ `current`).
+  The contract (`MODULE_API = 1`, `installer/modulecontract.py`) gives a module lifecycle hooks, its own
+  commands (`installer <module> <command>`) and menu, and per-application hooks (provision,
+  backup, restore, secrets, deprovision). A module update lists what it interrupts and puts the
+  old release back on failure; a module in use cannot be removed; `--purge` is typed and warned.
+- **The `database` module** (1.0.0) holds everything database-related that used to be in the
+  core. **Commands:** `installer db ...` is `installer database ...` (no alias),
+  `db setup` is `modules install database` and then `database reconfigure`, `install --db-*` is
+  `--database-*`. A script installs a missing module only with `--install-modules`.
+- **`deploy.json` `schemaVersion: 3`:** the `database` key moved to `modules.database`.
+  Releases of schemaVersion 1 and 2 (the top-level `database` key) are still read, so installed
+  applications keep working. **`.install.json` `schemaVersion: 2`:** `modules: {name: record}`;
+  version 1 (the `database` object) is read and rewritten.
+- **Removing an application:** `installer remove <app> --keep-data|--delete-data` (menu *Remove an
+  application*): the data choice is required, the plan is shown, the name is typed, a link or
+  mount point is never deleted (only its contents, by a helper container), an interrupted removal
+  continues, and the modules clean up (the database module dumps, then drops the database and
+  role). `--final-backup DIR`, `--delete-images`, `--dry-run`.
+- `installer status` has a *Modules* block, `installer updates` lists module updates.
+- The repository is organised as `core/`, `modules/<name>/` and `testsupport/`; releases of the
+  core stay `vX.Y.Z`, a module's are `<name>-vX.Y.Z` (`module-release.yml`).
+- Upgrade: `installer self-update`, then `installer modules install database` (the existing
+  container and databases are taken over, nothing is recreated).
+- Documentation brought in line with 0.6.x: the contract describes the single bind form, the
+  helper mount at `mountPath` (and the `VOLUME`-below-`mountPath` limit) and the prepared target
+  folder; the README has `db migrate-data`, a "Data on another disk" section and the
   `secrets:`/`configs:` rule.
 - A dangling link in place of `releases`, `shared` or `backups` is explained instead of failing
   with a Python error.
