@@ -253,8 +253,12 @@ the installer hard-codes nothing and reads everything from the downloaded `deplo
   The section of the **`auth`** module (the central sign-in, see
   [the auth module](../modules/auth/docs/client-contract.md)):
   - `required: true`, `callbackPath` (where the application receives the sign-in, a path such as
-    `/auth/callback`), `access` (`all` for every account of the service, or `listed` for the
-    accounts a maintainer lists), `description` (the name people see, default: the application's
+    `/auth/callback`), `logoutPath` (the path, on the application's public address, that the
+    service may redirect to after a sign-out the application started; default `/`), `access` (`all`
+    for every account of the service, or `listed` for the accounts a maintainer lists),
+    `branding` (optional: `tagline` per language (`en`, `hu`), `defaultLanguage`, `homepage`; the
+    style sheet and the logo are set with `installer auth client brand`, see
+    [theming](../modules/auth/docs/theming.md)), `description` (the name people see, default: the application's
     name) and `env` (optional renames of the five variables: `publicUrl`, `apiUrl`, `clientId`,
     `clientSecret`, `redirectUri`). The installer fills in `AUTH_PUBLIC_URL`, `AUTH_API_URL`,
     `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET` and `AUTH_REDIRECT_URI` (none of them may be listed in

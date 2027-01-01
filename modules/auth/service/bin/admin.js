@@ -21,12 +21,23 @@ async function main() {
       box: new SecretBox({ current: config.totpKey, previous: config.totpKeyPrevious }),
       hasher: new Hasher({ limit: 1 }),
     });
-    const result = await run(new Admin(auth), process.argv.slice(2));
+    const argv = process.argv.slice(2);
+    let input = null;
+    if (argv.includes('--stdin')) {
+      const chunks = [];
+      for await (const chunk of process.stdin) chunks.push(chunk);
+      try {
+        input = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      } catch {
+        throw new AuthError('The input is not valid JSON.', 'usage');
+      }
+    }
+    const result = await run(new Admin(auth), argv, input);
     process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`);
   } catch (error) {
     const known = error instanceof AuthError;
     process.stdout.write(
-      `${JSON.stringify({ ok: false, error: known ? error.message : 'A parancs nem sikerült.', code: known ? error.code : 'internal' })}\n`,
+      `${JSON.stringify({ ok: false, error: known ? error.message : 'The command failed.', code: known ? error.code : 'internal' })}\n`,
     );
     if (!known) process.stderr.write(`${error.stack ?? error}\n`);
     process.exitCode = 1;

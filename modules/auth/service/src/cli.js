@@ -2,8 +2,8 @@
 
 import { AuthError } from './auth.js';
 
-const FLAGS = new Set(['admin', 'password', 'totp', 'new-secret']);
-const LISTS = new Set(['redirect']);
+const FLAGS = new Set(['admin', 'password', 'totp', 'new-secret', 'stdin']);
+const LISTS = new Set(['redirect', 'logout-redirect']);
 
 export function parseArgs(argv) {
   const words = [];
@@ -26,16 +26,17 @@ export function parseArgs(argv) {
   return { words, options };
 }
 
-export async function run(admin, argv) {
+/** ``input``: the JSON read from stdin (for the commands that take files). */
+export async function run(admin, argv, input = null) {
   const { words, options } = parseArgs(argv);
   const [group, command] = words;
   const key = `${group} ${command ?? ''}`.trim();
   const table = {
     status: () => admin.status(),
-    'user add': () => admin.userAdd({ email: options.email, name: options.name, admin: options.admin }),
+    'user add': () => admin.userAdd({ email: options.email, name: options.name, admin: options.admin, app: options.app }),
     'user list': () => admin.userList(),
     'user show': () => admin.userShow({ email: options.email }),
-    'user reset': () => admin.userReset({ email: options.email, password: options.password, totp: options.totp }),
+    'user reset': () => admin.userReset({ email: options.email, password: options.password, totp: options.totp, app: options.app }),
     'user disable': () => admin.userDisable({ email: options.email }),
     'user enable': () => admin.userEnable({ email: options.email }),
     'user unlock': () => admin.userUnlock({ email: options.email }),
@@ -47,6 +48,7 @@ export async function run(admin, argv) {
         id: options.id,
         display: options.display,
         redirects: options.redirect,
+        logoutRedirects: options['logout-redirect'] ?? [],
         access: options.access,
         source: 'external',
       }),
@@ -58,7 +60,13 @@ export async function run(admin, argv) {
         access: options.access,
         source: options.source,
         newSecret: options['new-secret'],
+        logoutRedirects: options['logout-redirect'] ?? null,
       }),
+    'client logout-set': () => admin.clientLogoutSet({ id: options.id, logoutRedirects: options['logout-redirect'] ?? [] }),
+    'client brand-set': () => admin.clientBrandSet({ id: options.id, input }),
+    'client brand-show': () => admin.clientBrandShow({ id: options.id }),
+    'client brand-reset': () => admin.clientBrandReset({ id: options.id }),
+    'client brand-check': () => admin.brandCheck({ input }),
     'client list': () => admin.clientList(),
     'client show': () => admin.clientShow({ id: options.id }),
     'client rotate': () => admin.clientRotate({ id: options.id }),

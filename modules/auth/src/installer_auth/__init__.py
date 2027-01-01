@@ -349,11 +349,14 @@ class AuthModule(Module):
             "client", "upsert", "--id", request.app,
             "--display", spec.description or request.app,
             "--redirect", redirect, "--access", spec.access,
+            "--logout-redirect", app_url + spec.logout_path,
             "--source", f"managed:{request.app}", "--new-secret",
         )  # fmt: skip
         secret = made.get("secret")
         if not secret:
             raise ModuleError("The auth service did not issue a client secret.")
+        if spec.branding:
+            service.admin("client", "brand-set", "--id", request.app, stdin={"meta": spec.branding})
         request.ctx.log.redactor.register(secret)
         env = {
             spec.name("publicUrl"): state.public_url,
@@ -381,13 +384,20 @@ class AuthModule(Module):
             raise ModuleError(f"Only {name} can be changed here.")
         value = check_url(changes[name], name)
         service = AuthService(request.ctx)
+        record = dict(request.record or {})
+        # The address of the application moves with its callback: the sign-out address is built
+        # on it as well (when the callback does not end as declared, the old one stays).
+        moved: list[str] = []
+        if value.endswith(spec.callback_path):
+            app_url = value[: len(value) - len(spec.callback_path)] or value
+            record["appUrl"] = app_url
+            moved = ["--logout-redirect", app_url + spec.logout_path]
         service.admin(
             "client", "upsert", "--id", request.app,
             "--display", spec.description or request.app,
-            "--redirect", value, "--access", spec.access,
+            "--redirect", value, "--access", spec.access, *moved,
             "--source", f"managed:{request.app}",
         )  # fmt: skip
-        record = dict(request.record or {})
         record["redirectUri"] = value
         return Provision(record=record, env={name: value})
 

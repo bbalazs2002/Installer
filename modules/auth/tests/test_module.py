@@ -305,6 +305,60 @@ class AppTests(Case):
         self.assertEqual(client["source"], "managed:investment")
         self.assertEqual(MODULE.compose_env(made.record), {"AUTH_NETWORK": "installer-auth"})
 
+    def test_provision_registers_the_signout_address_and_the_branding(self) -> None:
+        section = {
+            **SECTION,
+            "logoutPath": "/signed-out",
+            "branding": {
+                "tagline": {"en": "Your money", "hu": "A pénzed"},
+                "defaultLanguage": "hu",
+                "homepage": "https://invest.example.com",
+            },
+        }
+        MODULE.provision(self.request(section=section))
+        self.assertEqual(
+            self.service.clients["investment"]["logout"], ["https://invest.example.com/signed-out"]
+        )
+        self.assertEqual(self.service.brands["investment"]["defaultLanguage"], "hu")
+        self.assertEqual(self.service.brands["investment"]["tagline"]["hu"], "A pénzed")
+        # The look travels on the standard input, never in the arguments.
+        self.assertTrue(all("pénzed" not in " ".join(call) for call in self.service.calls))
+        # Without a branding section nothing is sent; the sign-out address is still registered.
+        MODULE.provision(self.request())
+        self.assertEqual(
+            self.service.clients["investment"]["logout"], ["https://invest.example.com/"]
+        )
+
+    def test_parse_config_of_the_signout_path_and_the_branding(self) -> None:
+        spec = parse_auth_spec({"callbackPath": "/cb"}, "a")
+        self.assertEqual(spec.logout_path, "/")
+        self.assertEqual(dict(spec.branding), {})
+        good = parse_auth_spec(
+            {
+                "callbackPath": "/cb",
+                "logoutPath": "/bye",
+                "branding": {"homepage": "https://a.example.com"},
+            },
+            "a",
+        )
+        self.assertEqual(good.logout_path, "/bye")
+        self.assertEqual(good.branding, {"homepage": "https://a.example.com"})
+        for bad in (
+            {"logoutPath": "bye"},
+            {"branding": "x"},
+            {"branding": {"colour": "red"}},
+            {"branding": {"tagline": {"de": "x"}}},
+            {"branding": {"tagline": {"en": "x" * 121}}},
+            {"branding": {"tagline": {"en": "two\nlines"}}},
+            {"branding": {"defaultLanguage": "fr"}},
+            {"branding": {"homepage": "http://a.example.com"}},
+        ):
+            with self.assertRaises(ModuleError, msg=str(bad)):
+                parse_auth_spec({"callbackPath": "/cb", **bad}, "a")
+        with self.assertRaises(ModuleError) as caught:
+            parse_auth_spec({"callbackPath": "/cb", "branding": {"dir": "theme"}}, "a")
+        self.assertIn("installer auth client brand", str(caught.exception))
+
     def test_provision_again_issues_a_new_secret(self) -> None:
         first = MODULE.provision(self.request())
         second = MODULE.provision(self.request(first.record))
@@ -341,6 +395,8 @@ class AppTests(Case):
             ["https://new.example.com/auth/callback"],
         )
         self.assertEqual(got.record["redirectUri"], "https://new.example.com/auth/callback")
+        self.assertEqual(got.record["appUrl"], "https://new.example.com")
+        self.assertEqual(self.service.clients["investment"]["logout"], ["https://new.example.com/"])
         with self.assertRaises(ModuleError):
             MODULE.reconfigure(self.request(made.record), {"AUTH_CLIENT_ID": "x"})
         with self.assertRaises(ModuleError):
@@ -420,6 +476,71 @@ class CliTests(Case):
         self.assertEqual(
             self.service.calls[-1], ["user", "reset", "--email", "a@example.com", "--totp"]
         )
+
+    def test_an_invite_can_belong_to_an_application(self) -> None:
+        self.run_cli(
+            "client", "add", "tool", "--display", "Tool", "--redirect", "https://t.example.com/cb"
+        )
+        self.run_cli("user", "add", "--email", "a@example.com", "--name", "Anna", "--app", "tool")
+        self.assertEqual(self.service.users["a@example.com"]["app"], "tool")
+        self.run_cli("user", "reset", "a@example.com", "--app", "tool")
+        self.assertEqual(
+            self.service.calls[-1], ["user", "reset", "--email", "a@example.com", "--app", "tool"]
+        )
+
+    def test_signout_addresses(self) -> None:
+        self.run_cli(
+            "client", "add", "tool", "--display", "Tool", "--redirect", "https://t.example.com/cb",
+            "--logout-redirect", "https://t.example.com/bye",
+            "--logout-redirect", "https://t.example.com/out",
+        )  # fmt: skip
+        self.assertEqual(
+            self.service.clients["tool"]["logout"],
+            ["https://t.example.com/bye", "https://t.example.com/out"],
+        )
+        out = self.run_cli("client", "logout-redirect", "tool", "https://t.example.com/new")
+        self.assertIn("https://t.example.com/new", out)
+        self.assertEqual(self.service.clients["tool"]["logout"], ["https://t.example.com/new"])
+        self.run_cli("client", "logout-redirect", "tool")
+        self.assertEqual(self.service.clients["tool"]["logout"], [])
+
+    def test_client_brand(self) -> None:
+        self.run_cli(
+            "client", "add", "tool", "--display", "Tool", "--redirect", "https://t.example.com/cb"
+        )
+        theme = self.root / "theme"
+        (theme / "fonts").mkdir(parents=True)
+        (theme / "style.css").write_text("body { color: red; }")
+        (theme / "logo.svg").write_text("<svg></svg>")
+        (theme / "fonts" / "a.woff2").write_bytes(b"wOF2....")
+        (theme / ".hidden").write_text("no")
+        out = self.run_cli(
+            "client", "brand", "tool", "--dir", str(theme), "--logo", "logo.svg", "--base", "none",
+            "--tagline-en", "Hello", "--tagline-hu", "Szia", "--default-language", "hu",
+            "--homepage", "https://t.example.com",
+        )  # fmt: skip
+        self.assertIn("is set", out)
+        sent = self.service.stdin_seen[-1]
+        self.assertEqual(sorted(sent["files"]), ["fonts/a.woff2", "logo.svg", "style.css"])
+        self.assertTrue(sent["replaceFiles"])
+        self.assertEqual(
+            sent["meta"],
+            {"logo": "logo.svg", "base": "none", "tagline": {"en": "Hello", "hu": "Szia"},
+             "defaultLanguage": "hu", "homepage": "https://t.example.com"},
+        )  # fmt: skip
+        # Settings alone keep the files.
+        self.run_cli("client", "brand", "tool", "--default-language", "en")
+        self.assertFalse(self.service.stdin_seen[-1].get("replaceFiles"))
+        self.assertNotIn("files", self.service.stdin_seen[-1])
+        self.assertIn("style.css", self.run_cli("client", "brand", "tool"))
+        self.assertIn(
+            "Nothing was stored",
+            self.run_cli("client", "brand", "tool", "--dir", str(theme), "--check"),
+        )
+        self.run_cli("client", "brand", "tool", "--reset")
+        self.assertNotIn("tool", self.service.brands)
+        with self.assertRaises(ModuleError):
+            self.run_cli("client", "brand", "tool", "--dir", str(self.root / "missing"))
 
     def test_client_add_prints_the_secret_once(self) -> None:
         out = self.run_cli(

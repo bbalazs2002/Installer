@@ -6,12 +6,12 @@
 (function () {
   var form = document.getElementById('setup-form');
   if (!form || form.dataset.step !== 'two') return;
-  var one = document.getElementById('card-1');
-  var two = document.getElementById('card-2');
-  var next = document.getElementById('next-button');
-  var back = document.getElementById('back-button');
-  var passwordError = document.getElementById('check-error');
-  var codeError = document.getElementById('code-error');
+  var one = document.getElementById('setup-step-password');
+  var two = document.getElementById('setup-step-authenticator');
+  var next = document.getElementById('setup-next');
+  var back = document.getElementById('setup-back');
+  var passwordError = document.getElementById('setup-check-error');
+  var codeError = document.getElementById('setup-code-error');
   document.documentElement.classList.add('js');
 
   function show(card) {

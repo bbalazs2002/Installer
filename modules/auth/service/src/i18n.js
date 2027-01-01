@@ -10,7 +10,7 @@ const HU = {
   Error: 'Hiba',
   'Page not found.': 'Nincs ilyen oldal.',
   'Internal error.': 'Belső hiba.',
-  'Language': 'Nyelv',
+  'Sign-in by {domain}': 'Bejelentkezés: {domain}',
   'Continue': 'Tovább',
   Back: 'Vissza',
   Cancel: 'Mégse',

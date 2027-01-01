@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **`auth` 1.1.0**: an application can give its sign-in and registration pages a look of its
+  own (`installer auth client brand`: a style sheet, a logo, fonts; a tagline and a default
+  language per application). The pages have documented ids and classes
+  (`modules/auth/docs/theming.md`) and are served with the same strict content policy as before,
+  so an application's sheet cannot load anything from elsewhere or run a script. An invite can
+  belong to an application (`user add|reset --app`), so its registration wears the look. An
+  application can send a person to `/logout?client_id=…&redirect_uri=…&state=…` to sign them out
+  of this device (every application on it); the service redirects to a registered address
+  (`logoutPath` in `deploy.json`, `client add --logout-redirect`, `client logout-redirect`) and
+  shows no page. New database migration `002_brand.sql` (additive). The files of a look are set
+  by the maintainer: delivering them from an application's release is not possible yet, because
+  a module does not receive the release's files.
 - **`auth` 1.0.1**: the account setup no longer fails with a 403 (`Referrer-Policy: no-referrer`
   made browsers send `Origin: null` on form posts, which the CSRF check refused; every form was
   affected). The pages are English by default, with a Hungarian switch (a link at the bottom,
