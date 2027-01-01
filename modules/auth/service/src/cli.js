@@ -1,0 +1,73 @@
+// The command line of the maintainer's tools: words and options to the functions of ``Admin``.
+
+import { AuthError } from './auth.js';
+
+const FLAGS = new Set(['admin', 'password', 'totp', 'new-secret']);
+const LISTS = new Set(['redirect']);
+
+export function parseArgs(argv) {
+  const words = [];
+  const options = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const word = argv[i];
+    if (!word.startsWith('--')) {
+      words.push(word);
+      continue;
+    }
+    const name = word.slice(2);
+    if (FLAGS.has(name)) {
+      options[name] = true;
+    } else if (LISTS.has(name)) {
+      (options[name] ??= []).push(argv[(i += 1)]);
+    } else {
+      options[name] = argv[(i += 1)];
+    }
+  }
+  return { words, options };
+}
+
+export async function run(admin, argv) {
+  const { words, options } = parseArgs(argv);
+  const [group, command] = words;
+  const key = `${group} ${command ?? ''}`.trim();
+  const table = {
+    status: () => admin.status(),
+    'user add': () => admin.userAdd({ email: options.email, name: options.name, admin: options.admin }),
+    'user list': () => admin.userList(),
+    'user show': () => admin.userShow({ email: options.email }),
+    'user reset': () => admin.userReset({ email: options.email, password: options.password, totp: options.totp }),
+    'user disable': () => admin.userDisable({ email: options.email }),
+    'user enable': () => admin.userEnable({ email: options.email }),
+    'user unlock': () => admin.userUnlock({ email: options.email }),
+    'user delete': () => admin.userDelete({ email: options.email }),
+    'access grant': () => admin.accessGrant({ client: options.client, email: options.email }),
+    'access revoke': () => admin.accessRevoke({ client: options.client, email: options.email }),
+    'client add': () =>
+      admin.clientAdd({
+        id: options.id,
+        display: options.display,
+        redirects: options.redirect,
+        access: options.access,
+        source: 'external',
+      }),
+    'client upsert': () =>
+      admin.clientUpsert({
+        id: options.id,
+        display: options.display,
+        redirects: options.redirect,
+        access: options.access,
+        source: options.source,
+        newSecret: options['new-secret'],
+      }),
+    'client list': () => admin.clientList(),
+    'client show': () => admin.clientShow({ id: options.id }),
+    'client rotate': () => admin.clientRotate({ id: options.id }),
+    'client disable': () => admin.clientDisable({ id: options.id }),
+    'client remove': () => admin.clientRemove({ id: options.id }),
+    'rotate-key': () => admin.rotateKey(),
+  };
+  const action = table[key];
+  if (!action) throw new AuthError(`Ismeretlen parancs: ${key}`, 'usage');
+  return action();
+}
+

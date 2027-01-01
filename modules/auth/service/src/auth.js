@@ -1,0 +1,823 @@
+// The logic of the service: accounts, logins, sessions, links, the code flow and the checks the
+// applications make. Every function that needs the database takes it from ``this.pool``; time
+// comes from ``this.now()`` so that tests can move it.
+
+import { transaction } from './db.js';
+import {
+  matchTotp,
+  newRecoveryCode,
+  newTotpSecret,
+  normalizeRecoveryCode,
+  pkceChallenge,
+  randomToken,
+  safeEqual,
+  sha256,
+} from './crypto.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+export const MIN_PASSWORD = 12;
+export const REASONS = [
+  'logout',
+  'device_logout',
+  'unlinked',
+  'access_revoked',
+  'user_disabled',
+  'user_deleted',
+  'expired',
+];
+
+export class AuthError extends Error {
+  constructor(message, code = 'invalid') {
+    super(message);
+    this.code = code;
+  }
+}
+
+export function normalizeEmail(text) {
+  const email = String(text ?? '').normalize('NFKC').trim().toLowerCase();
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new AuthError('Az e-mail cím nem érvényes.', 'bad_email');
+  }
+  return email;
+}
+
+export function passwordProblem(password, email) {
+  if (typeof password !== 'string' || password.length < MIN_PASSWORD) {
+    return `A jelszó legalább ${MIN_PASSWORD} karakter legyen.`;
+  }
+  if (password.toLowerCase() === String(email).toLowerCase()) {
+    return 'A jelszó nem egyezhet az e-mail címmel.';
+  }
+  return null;
+}
+
+export class Auth {
+  constructor({ pool, config, box, hasher, now = () => new Date() }) {
+    this.pool = pool;
+    this.config = config;
+    this.box = box;
+    this.hasher = hasher;
+    this.now = now;
+  }
+
+  // ------------------------------------------------------------------------------ helpers
+
+  async q(sql, params = [], client = this.pool) {
+    return (await client.query(sql, params)).rows;
+  }
+
+  async one(sql, params = [], client = this.pool) {
+    return (await this.q(sql, params, client))[0] ?? null;
+  }
+
+  async event(userId, type, { clientId = null, ip = null } = {}, client = this.pool) {
+    await client.query(
+      'INSERT INTO events (user_id, type, client_id, ip, at) VALUES ($1, $2, $3, $4, $5)',
+      [userId, type, clientId, ip, this.now()],
+    );
+  }
+
+  // ------------------------------------------------------------------------------ accounts
+
+  async findUserByEmail(email, client = this.pool) {
+    return this.one('SELECT * FROM users WHERE email = $1', [normalizeEmail(email)], client);
+  }
+
+  async getUser(id, client = this.pool) {
+    return this.one('SELECT * FROM users WHERE id = $1', [id], client);
+  }
+
+  /** A new account with an invite link (it holds neither a password nor a code yet). */
+  async createUser({ email, name, isAdmin = false }) {
+    const address = normalizeEmail(email);
+    const display = String(name ?? '').trim();
+    if (!display || display.length > 100) throw new AuthError('A név megadása kötelező.', 'bad_name');
+    return transaction(this.pool, async (db) => {
+      if (await this.findUserByEmail(address, db)) {
+        throw new AuthError('Ilyen e-mail címmel már van felhasználó.', 'exists');
+      }
+      const user = await this.one(
+        'INSERT INTO users (email, name, is_admin, created_at) VALUES ($1, $2, $3, $4) RETURNING *',
+        [address, display, isAdmin, this.now()],
+        db,
+      );
+      const setup = await this.issueSetupToken(user.id, { purpose: 'invite' }, db);
+      await this.event(user.id, 'user_created', {}, db);
+      return { user, ...setup };
+    });
+  }
+
+  async issueSetupToken(
+    userId,
+    { purpose = 'reset', resetPassword = true, resetTotp = true } = {},
+    client = this.pool,
+  ) {
+    const token = randomToken();
+    const expiresAt = new Date(this.now().getTime() + this.config.inviteValidHours * 60 * MINUTE);
+    await client.query(
+      `INSERT INTO setup_tokens (token_hash, user_id, purpose, reset_password, reset_totp, expires_at, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [sha256(token), userId, purpose, resetPassword, resetTotp, expiresAt, this.now()],
+    );
+    return { token, expiresAt, link: `${this.config.publicUrl}/setup/${token}` };
+  }
+
+  /** The valid, unused setup token, with its user; ``null`` otherwise. */
+  async findSetup(token, client = this.pool) {
+    if (typeof token !== 'string' || token.length < 20) return null;
+    return this.one(
+      `SELECT t.*, u.email, u.name FROM setup_tokens t JOIN users u ON u.id = t.user_id
+        WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > $2`,
+      [sha256(token), this.now()],
+      client,
+    );
+  }
+
+  /** Signs the secret of the setup page so the form can carry it back unchanged. */
+  setupTag(token, secret) {
+    return this.box.sign(`setup:${sha256(token)}:${secret}`);
+  }
+
+  newSetupSecret() {
+    return newTotpSecret();
+  }
+
+  /**
+   * Finishes an invite or a reset: the new password and/or the authenticator. Returns the
+   * recovery codes, shown once.
+   */
+  async completeSetup(token, { password, password2, secret, tag, code }) {
+    const setup = await this.findSetup(token);
+    if (!setup) throw new AuthError('A link lejárt vagy már felhasználták.', 'expired');
+    let passwordHash = null;
+    if (setup.reset_password) {
+      const problem = passwordProblem(password, setup.email);
+      if (problem) throw new AuthError(problem, 'bad_password');
+      if (password !== password2) throw new AuthError('A két jelszó nem egyezik.', 'bad_password');
+      passwordHash = await this.hasher.hash(password);
+    }
+    let sealed = null;
+    if (setup.reset_totp) {
+      if (typeof secret !== 'string' || tag !== this.setupTag(token, secret)) {
+        throw new AuthError('Az oldal lejárt, töltsd be újra.', 'expired');
+      }
+      if (matchTotp(secret, String(code ?? '').trim(), 0, this.now().getTime()) === null) {
+        throw new AuthError('A kód nem egyezik. Ellenőrizd a telefon óráját, és próbáld újra.', 'bad_code');
+      }
+      sealed = this.box.seal(secret);
+    }
+    return transaction(this.pool, async (db) => {
+      const used = await this.one(
+        `UPDATE setup_tokens SET used_at = $2 WHERE token_hash = $1 AND used_at IS NULL RETURNING user_id`,
+        [sha256(token), this.now()],
+        db,
+      );
+      if (!used) throw new AuthError('A link már felhasználták.', 'expired');
+      const userId = setup.user_id;
+      if (passwordHash) {
+        await db.query(
+          `INSERT INTO identities (user_id, provider, subject, secret_hash, created_at)
+           VALUES ($1, 'password', $2, $3, $4)
+           ON CONFLICT (user_id, provider) DO UPDATE SET secret_hash = EXCLUDED.secret_hash`,
+          [userId, userId, passwordHash, this.now()],
+        );
+      }
+      let recovery = [];
+      if (sealed) {
+        await db.query(
+          `INSERT INTO totp (user_id, secret_enc, last_step, created_at) VALUES ($1, $2, 0, $3)
+           ON CONFLICT (user_id) DO UPDATE SET secret_enc = EXCLUDED.secret_enc, last_step = 0`,
+          [userId, sealed, this.now()],
+        );
+        recovery = await this.#replaceRecoveryCodes(userId, db);
+      }
+      // A setup proves who the person is: the account is usable, and nothing from before lives on.
+      await db.query('UPDATE users SET locked_at = NULL WHERE id = $1', [userId]);
+      await db.query('DELETE FROM login_attempts WHERE user_id = $1', [userId]);
+      await this.#revokeUserSessions(userId, 'device_logout', {}, db);
+      await this.event(userId, setup.purpose === 'invite' ? 'setup_done' : 'reset_done', {}, db);
+      return { recoveryCodes: recovery, email: setup.email };
+    });
+  }
+
+  async #replaceRecoveryCodes(userId, db) {
+    await db.query('DELETE FROM recovery_codes WHERE user_id = $1', [userId]);
+    const codes = Array.from({ length: 10 }, () => newRecoveryCode());
+    for (const code of codes) {
+      await db.query('INSERT INTO recovery_codes (user_id, code_hash) VALUES ($1, $2)', [
+        userId,
+        sha256(normalizeRecoveryCode(code)),
+      ]);
+    }
+    return codes;
+  }
+
+  // ------------------------------------------------------------------------------- locking
+
+  /** Consecutive failures of the account since its last complete login. */
+  async failuresOf(userId, client = this.pool) {
+    const row = await this.one(
+      `SELECT count(*)::int AS n FROM login_attempts
+        WHERE user_id = $1 AND ok = false
+          AND at > COALESCE((SELECT max(at) FROM login_attempts
+                              WHERE user_id = $1 AND ok = true AND stage = 'login'), '-infinity')`,
+      [userId],
+      client,
+    );
+    return row.n;
+  }
+
+  async ipBlocked(ip) {
+    if (!ip) return false;
+    const since = new Date(this.now().getTime() - this.config.ipLockoutMinutes * MINUTE);
+    const row = await this.one(
+      'SELECT count(*)::int AS n FROM login_attempts WHERE ip = $1 AND ok = false AND at > $2',
+      [ip, since],
+    );
+    return row.n >= this.config.loginMaxFailures;
+  }
+
+  async #record({ userId = null, ip = null, ok, stage }) {
+    await this.pool.query(
+      'INSERT INTO login_attempts (ip, user_id, at, ok, stage) VALUES ($1, $2, $3, $4, $5)',
+      [ip, userId, this.now(), ok, stage],
+    );
+  }
+
+  /** A failed try: recorded, and the account is locked when the limit is reached. */
+  async #fail(user, ip, stage) {
+    await this.#record({ userId: user?.id ?? null, ip, ok: false, stage });
+    if (!user) return;
+    await this.event(user.id, 'login_failed', { ip });
+    if ((await this.failuresOf(user.id)) >= this.config.loginMaxFailures) {
+      const locked = await this.one(
+        'UPDATE users SET locked_at = $2 WHERE id = $1 AND locked_at IS NULL RETURNING id',
+        [user.id, this.now()],
+      );
+      if (locked) await this.event(user.id, 'account_locked', { ip });
+    }
+  }
+
+  /** Lifts an account lock (the maintainer's tool). */
+  async unlock(userId) {
+    await this.pool.query('UPDATE users SET locked_at = NULL WHERE id = $1', [userId]);
+    await this.pool.query('DELETE FROM login_attempts WHERE user_id = $1', [userId]);
+    await this.event(userId, 'account_unlocked');
+  }
+
+  // --------------------------------------------------------------------------------- login
+
+  /**
+   * The e-mail and password, for both the pre-check and the login. Returns the user when they
+   * are right, ``null`` (always the same answer, taking the same time) when not, and
+   * ``{blocked: true}`` for an address that tried too often.
+   */
+  async #credentials(email, password, ip, stage) {
+    if (await this.ipBlocked(ip)) {
+      await this.hasher.verifyNothing(String(password ?? ''));
+      return { blocked: true };
+    }
+    let address;
+    try {
+      address = normalizeEmail(email);
+    } catch {
+      await this.hasher.verifyNothing(String(password ?? ''));
+      await this.#fail(null, ip, stage);
+      return null;
+    }
+    const user = await this.findUserByEmail(address);
+    const identity = user
+      ? await this.one(
+          "SELECT secret_hash FROM identities WHERE user_id = $1 AND provider = 'password'",
+          [user.id],
+        )
+      : null;
+    if (!user || !identity?.secret_hash) {
+      await this.hasher.verifyNothing(String(password ?? ''));
+      await this.#fail(null, ip, stage);
+      return null;
+    }
+    const passwordOk = await this.hasher.verify(identity.secret_hash, String(password ?? ''));
+    if (user.locked_at || user.disabled_at) return null; // nothing more is recorded or revealed
+    if (!passwordOk) {
+      await this.#fail(user, ip, stage);
+      return null;
+    }
+    return user;
+  }
+
+  /** The pre-check of the first card: it proves nothing and creates nothing. */
+  async loginCheck({ email, password, ip }) {
+    const user = await this.#credentials(email, password, ip, 'check');
+    if (user?.blocked) return { ok: false, blocked: true };
+    if (!user) return { ok: false };
+    await this.#record({ userId: user.id, ip, ok: true, stage: 'check' });
+    return { ok: true };
+  }
+
+  /** The complete login: everything is checked again, whatever the pre-check said. */
+  async login({ email, password, code, recovery, ip, userAgent }) {
+    const user = await this.#credentials(email, password, ip, 'login');
+    if (user?.blocked) return { ok: false, blocked: true };
+    if (!user) return { ok: false };
+    const second = await this.#secondFactor(user.id, { code, recovery });
+    if (!second) {
+      await this.#fail(user, ip, 'login');
+      return { ok: false };
+    }
+    await this.#record({ userId: user.id, ip, ok: true, stage: 'login' });
+    const device = await this.createDeviceSession(user.id, ip, userAgent);
+    await this.event(user.id, 'login', { ip });
+    return { ok: true, user, token: device.token, deviceId: device.id };
+  }
+
+  /** The authenticator code (once per time step) or one recovery code (once). */
+  async #secondFactor(userId, { code, recovery }) {
+    if (recovery) {
+      const used = await this.one(
+        `UPDATE recovery_codes SET used_at = $3
+          WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL RETURNING code_hash`,
+        [userId, sha256(normalizeRecoveryCode(recovery)), this.now()],
+      );
+      return Boolean(used);
+    }
+    const row = await this.one('SELECT secret_enc, last_step FROM totp WHERE user_id = $1', [
+      userId,
+    ]);
+    if (!row) return false;
+    const secret = this.box.open(row.secret_enc);
+    const step = matchTotp(secret, String(code ?? '').trim(), Number(row.last_step), this.now().getTime());
+    if (step === null) return false;
+    const taken = await this.one(
+      'UPDATE totp SET last_step = $2 WHERE user_id = $1 AND last_step < $2 RETURNING user_id',
+      [userId, step],
+    );
+    return Boolean(taken);
+  }
+
+  /** Password and a code (or recovery code) again, for the sensitive actions of the profile. */
+  async reauthenticate(userId, password, { code, recovery, ip }) {
+    const user = await this.getUser(userId);
+    if (!user || user.locked_at) return false;
+    const identity = await this.one(
+      "SELECT secret_hash FROM identities WHERE user_id = $1 AND provider = 'password'",
+      [userId],
+    );
+    const passwordOk = identity?.secret_hash
+      ? await this.hasher.verify(identity.secret_hash, String(password ?? ''))
+      : await this.hasher.verifyNothing(String(password ?? ''));
+    const second = passwordOk ? await this.#secondFactor(userId, { code, recovery }) : false;
+    if (!passwordOk || !second) {
+      await this.#fail(user, ip, 'login');
+      return false;
+    }
+    return true;
+  }
+
+  // ----------------------------------------------------------------------- device sessions
+
+  async createDeviceSession(userId, ip, userAgent, client = this.pool) {
+    const token = randomToken();
+    const now = this.now();
+    const expiresAt = new Date(now.getTime() + this.config.deviceSessionIdleDays * DAY);
+    const row = await this.one(
+      `INSERT INTO device_sessions (token_hash, user_id, ip, user_agent, created_at, last_seen_at, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $5, $6) RETURNING id`,
+      [sha256(token), userId, ip, String(userAgent ?? '').slice(0, 300), now, expiresAt],
+      client,
+    );
+    return { token, id: row.id };
+  }
+
+  /** The live session for a cookie value, with its user; ``null`` otherwise. */
+  async findDeviceSession(token) {
+    if (typeof token !== 'string' || token.length < 20) return null;
+    const row = await this.one(
+      `SELECT s.*, u.email, u.name, u.is_admin, u.disabled_at, u.locked_at
+         FROM device_sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = $1 AND s.revoked_at IS NULL`,
+      [sha256(token)],
+    );
+    if (!row || row.disabled_at) return null;
+    return this.#deviceAlive(row) ? row : null;
+  }
+
+  #deviceAlive(row) {
+    const now = this.now().getTime();
+    const absolute = new Date(row.created_at).getTime() + this.config.deviceSessionMaxDays * DAY;
+    return new Date(row.expires_at).getTime() > now && absolute > now;
+  }
+
+  /** Activity moves the idle limit forward (never past the absolute one). */
+  async touchDeviceSession(row, { force = false } = {}) {
+    const now = this.now();
+    if (!force && now.getTime() - new Date(row.last_seen_at).getTime() < MINUTE) return;
+    const absolute = new Date(row.created_at).getTime() + this.config.deviceSessionMaxDays * DAY;
+    const idle = now.getTime() + this.config.deviceSessionIdleDays * DAY;
+    await this.pool.query(
+      'UPDATE device_sessions SET last_seen_at = $2, expires_at = $3 WHERE id = $1 AND revoked_at IS NULL',
+      [row.id, now, new Date(Math.min(idle, absolute))],
+    );
+  }
+
+  /** Ends sessions; their app sessions end with the given reason. */
+  async #revokeUserSessions(userId, reason, { exceptDeviceId = null, deviceId = null } = {}, db = this.pool) {
+    const now = this.now();
+    const devices = await this.q(
+      `UPDATE device_sessions SET revoked_at = $2, revoke_reason = $3
+        WHERE user_id = $1 AND revoked_at IS NULL
+          AND ($4::uuid IS NULL OR id = $4) AND ($5::uuid IS NULL OR id <> $5)
+      RETURNING id`,
+      [userId, now, reason, deviceId, exceptDeviceId],
+      db,
+    );
+    if (devices.length) {
+      await db.query(
+        `UPDATE app_sessions SET revoked_at = $2, revoke_reason = $3
+          WHERE device_session_id = ANY($1::uuid[]) AND revoked_at IS NULL`,
+        [devices.map((d) => d.id), now, reason],
+      );
+    }
+    return devices.length;
+  }
+
+  async logoutDevice(deviceId, userId, ip) {
+    await this.#revokeUserSessions(userId, 'device_logout', { deviceId });
+    await this.event(userId, 'logout', { ip });
+  }
+
+  async logoutOtherDevices(userId, currentId, ip) {
+    const n = await this.#revokeUserSessions(userId, 'device_logout', { exceptDeviceId: currentId });
+    await this.event(userId, 'logout_others', { ip });
+    return n;
+  }
+
+  async logoutEverywhere(userId, ip) {
+    await this.#revokeUserSessions(userId, 'device_logout');
+    await this.event(userId, 'logout_all', { ip });
+  }
+
+  /** Ends the app sessions of one client for the user, on every device ("sign out of the app"). */
+  async signOutOfClient(userId, clientId, reason = 'logout') {
+    await this.pool.query(
+      `UPDATE app_sessions SET revoked_at = $3, revoke_reason = $4
+        WHERE user_id = $1 AND client_id = $2 AND revoked_at IS NULL`,
+      [userId, clientId, this.now(), reason],
+    );
+  }
+
+  // -------------------------------------------------------------------------------- clients
+
+  async getClient(id, client = this.pool) {
+    return this.one('SELECT * FROM clients WHERE id = $1', [String(id)], client);
+  }
+
+  /**
+   * The client an API request belongs to (Basic authentication), or ``null``. Wrong secrets are
+   * counted; too many lock the client for a while.
+   */
+  async authenticateClient(header) {
+    const match = /^Basic ([A-Za-z0-9+/=]+)$/.exec(header ?? '');
+    const decoded = match ? Buffer.from(match[1], 'base64').toString('utf8') : '';
+    const colon = decoded.indexOf(':');
+    if (colon < 1) return null;
+    const id = decoded.slice(0, colon);
+    const secret = decoded.slice(colon + 1);
+    const client = await this.getClient(id);
+    const presented = sha256(secret);
+    if (!client) {
+      safeEqual(presented, presented);
+      return null;
+    }
+    const now = this.now();
+    if (client.locked_until && new Date(client.locked_until) > now) return null;
+    if (!safeEqual(presented, client.secret_hash) || client.disabled_at) {
+      const failed = client.failed_count + 1;
+      const locked = failed >= 5 ? new Date(now.getTime() + 15 * MINUTE) : null;
+      await this.pool.query(
+        'UPDATE clients SET failed_count = $2, locked_until = $3 WHERE id = $1',
+        [id, locked ? 0 : failed, locked],
+      );
+      return null;
+    }
+    if (client.failed_count) {
+      await this.pool.query('UPDATE clients SET failed_count = 0 WHERE id = $1', [id]);
+    }
+    return client;
+  }
+
+  // ------------------------------------------------------------------------------ authorize
+
+  /** The parameters of ``/authorize``; returns ``{client}`` or ``{error}`` (no redirect then). */
+  async checkAuthorize(params) {
+    const client = params.client_id ? await this.getClient(params.client_id) : null;
+    if (!client || client.disabled_at) return { error: 'Ismeretlen alkalmazás.' };
+    if (!client.redirect_uris.includes(params.redirect_uri)) {
+      return { error: 'A visszairányítási cím nincs regisztrálva ennél az alkalmazásnál.' };
+    }
+    const state = params.state ?? '';
+    if (!state || Buffer.byteLength(state) > 512) return { error: 'Hiányzó vagy túl hosszú állapotjelző.' };
+    if (params.code_challenge_method !== 'S256') return { error: 'Csak az S256 módszer engedélyezett.' };
+    if (!/^[A-Za-z0-9_-]{43}$/.test(params.code_challenge ?? '')) {
+      return { error: 'A code_challenge érvénytelen.' };
+    }
+    return { client };
+  }
+
+  async hasAccess(client, userId) {
+    if (client.access === 'all') return true;
+    return Boolean(
+      await this.one('SELECT 1 FROM client_access WHERE client_id = $1 AND user_id = $2', [
+        client.id,
+        userId,
+      ]),
+    );
+  }
+
+  async hasLink(userId, clientId) {
+    return Boolean(
+      await this.one('SELECT 1 FROM links WHERE user_id = $1 AND client_id = $2', [userId, clientId]),
+    );
+  }
+
+  /** Creates the link (the user agreed) if it does not exist. */
+  async link(userId, clientId, ip) {
+    const made = await this.one(
+      `INSERT INTO links (user_id, client_id, created_at) VALUES ($1, $2, $3)
+       ON CONFLICT DO NOTHING RETURNING user_id`,
+      [userId, clientId, this.now()],
+    );
+    if (made) await this.event(userId, 'linked', { clientId, ip });
+  }
+
+  /** A one-time code for the client, bound to the device session and the PKCE challenge. */
+  async issueCode({ client, device, params }) {
+    const code = randomToken();
+    await this.pool.query(
+      `INSERT INTO auth_codes (code_hash, client_id, device_session_id, user_id, redirect_uri, code_challenge, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        sha256(code),
+        client.id,
+        device.id,
+        device.user_id,
+        params.redirect_uri,
+        params.code_challenge,
+        new Date(this.now().getTime() + 60 * 1000),
+      ],
+    );
+    return code;
+  }
+
+  // ------------------------------------------------------------------------------------ API
+
+  publicUser(user) {
+    return { id: user.id, email: user.email, name: user.name };
+  }
+
+  /** ``POST /api/v1/token``: the code becomes an application session. */
+  async exchangeCode(client, { code, code_verifier: verifier, redirect_uri: redirect }) {
+    if (typeof code !== 'string' || typeof verifier !== 'string' || typeof redirect !== 'string') {
+      throw new AuthError('invalid_grant', 'invalid_grant');
+    }
+    const hash = sha256(code);
+    // A refusal that must leave a trace is returned, not thrown: a throw rolls the transaction back.
+    const outcome = await transaction(this.pool, async (db) => {
+      const row = await this.one('SELECT * FROM auth_codes WHERE code_hash = $1 FOR UPDATE', [hash], db);
+      if (!row || row.client_id !== client.id) throw new AuthError('invalid_grant', 'invalid_grant');
+      if (row.used_at) {
+        // A second try with the same code: whatever it made is ended.
+        if (row.sid_hash) {
+          await db.query(
+            `UPDATE app_sessions SET revoked_at = $2, revoke_reason = 'expired'
+              WHERE sid_hash = $1 AND revoked_at IS NULL`,
+            [row.sid_hash, this.now()],
+          );
+        }
+        return null;
+      }
+      const valid =
+        new Date(row.expires_at) > this.now() &&
+        row.redirect_uri === redirect &&
+        safeEqual(pkceChallenge(verifier), row.code_challenge);
+      const device = await this.one(
+        `SELECT s.*, u.email, u.name, u.disabled_at FROM device_sessions s
+           JOIN users u ON u.id = s.user_id WHERE s.id = $1`,
+        [row.device_session_id],
+        db,
+      );
+      if (!valid || !device || device.revoked_at || device.disabled_at || !this.#deviceAlive(device)) {
+        await db.query('UPDATE auth_codes SET used_at = $2 WHERE code_hash = $1', [hash, this.now()]);
+        return null;
+      }
+      const sid = randomToken();
+      await db.query(
+        `INSERT INTO app_sessions (sid_hash, client_id, device_session_id, user_id, created_at, last_check_at)
+         VALUES ($1, $2, $3, $4, $5, $5)`,
+        [sha256(sid), client.id, row.device_session_id, row.user_id, this.now()],
+      );
+      await db.query('UPDATE auth_codes SET used_at = $2, sid_hash = $3 WHERE code_hash = $1', [
+        hash,
+        this.now(),
+        sha256(sid),
+      ]);
+      await db.query('UPDATE links SET last_used_at = $3 WHERE user_id = $1 AND client_id = $2', [
+        row.user_id,
+        client.id,
+        this.now(),
+      ]);
+      await this.event(row.user_id, 'app_login', { clientId: client.id });
+      return {
+        sid,
+        user: this.publicUser({ id: row.user_id, email: device.email, name: device.name }),
+        checkAfter: this.config.appCheckMaxSeconds,
+      };
+    });
+    if (!outcome) throw new AuthError('invalid_grant', 'invalid_grant');
+    return outcome;
+  }
+
+  /** ``POST /api/v1/session/check``: still signed in, or the reason why not. */
+  async checkSession(client, sid) {
+    const gone = { active: false, reason: 'expired' };
+    if (typeof sid !== 'string' || sid.length < 20) return gone;
+    const row = await this.one(
+      `SELECT a.*, s.revoked_at AS d_revoked, s.revoke_reason AS d_reason, s.expires_at AS d_expires,
+              s.created_at AS d_created, s.last_seen_at AS d_seen, s.id AS d_id,
+              u.email, u.name, u.disabled_at
+         FROM app_sessions a
+         LEFT JOIN device_sessions s ON s.id = a.device_session_id
+         LEFT JOIN users u ON u.id = a.user_id
+        WHERE a.sid_hash = $1 AND a.client_id = $2`,
+      [sha256(sid), client.id],
+    );
+    if (!row) return gone;
+    const end = async (reason) => {
+      await this.pool.query(
+        `UPDATE app_sessions SET revoked_at = COALESCE(revoked_at, $2), revoke_reason = COALESCE(revoke_reason, $3)
+          WHERE sid_hash = $1`,
+        [row.sid_hash, this.now(), reason],
+      );
+      return { active: false, reason: row.revoke_reason ?? reason };
+    };
+    if (row.revoked_at) return { active: false, reason: row.revoke_reason ?? 'expired' };
+    if (!row.email) return end('user_deleted');
+    if (row.disabled_at) return end('user_disabled');
+    if (!row.d_id || row.d_revoked) return end('device_logout');
+    const device = { created_at: row.d_created, expires_at: row.d_expires };
+    if (!this.#deviceAlive(device)) return end('expired');
+    if (!(await this.hasLink(row.user_id, client.id))) return end('unlinked');
+    if (!(await this.hasAccess(client, row.user_id))) return end('access_revoked');
+    await this.pool.query('UPDATE app_sessions SET last_check_at = $2 WHERE sid_hash = $1', [
+      row.sid_hash,
+      this.now(),
+    ]);
+    await this.pool.query('UPDATE links SET last_used_at = $3 WHERE user_id = $1 AND client_id = $2', [
+      row.user_id,
+      client.id,
+      this.now(),
+    ]);
+    // An application that keeps checking keeps the browser's login alive.
+    await this.touchDeviceSession({ id: row.d_id, created_at: row.d_created, last_seen_at: row.d_seen });
+    return {
+      active: true,
+      user: this.publicUser({ id: row.user_id, email: row.email, name: row.name }),
+      checkAfter: this.config.appCheckMaxSeconds,
+    };
+  }
+
+  async endSession(client, sid) {
+    if (typeof sid !== 'string') return;
+    await this.pool.query(
+      `UPDATE app_sessions SET revoked_at = $3, revoke_reason = 'logout'
+        WHERE sid_hash = $1 AND client_id = $2 AND revoked_at IS NULL`,
+      [sha256(sid), client.id, this.now()],
+    );
+  }
+
+  // --------------------------------------------------------------------------------- profile
+
+  async profile(userId, currentDeviceId) {
+    const user = await this.getUser(userId);
+    const devices = await this.q(
+      `SELECT s.id, s.ip, s.user_agent, s.created_at, s.last_seen_at,
+              COALESCE(json_agg(DISTINCT c.display_name) FILTER (WHERE a.sid_hash IS NOT NULL), '[]') AS apps
+         FROM device_sessions s
+         LEFT JOIN app_sessions a ON a.device_session_id = s.id AND a.revoked_at IS NULL
+         LEFT JOIN clients c ON c.id = a.client_id
+        WHERE s.user_id = $1 AND s.revoked_at IS NULL AND s.expires_at > $2
+        GROUP BY s.id ORDER BY s.last_seen_at DESC`,
+      [userId, this.now()],
+    );
+    const apps = await this.q(
+      `SELECT l.client_id, c.display_name, c.redirect_uris, l.created_at, l.last_used_at,
+              (SELECT count(*)::int FROM app_sessions a
+                WHERE a.user_id = l.user_id AND a.client_id = l.client_id AND a.revoked_at IS NULL) AS sessions
+         FROM links l JOIN clients c ON c.id = l.client_id
+        WHERE l.user_id = $1 AND c.disabled_at IS NULL ORDER BY c.display_name`,
+      [userId],
+    );
+    const events = await this.q(
+      'SELECT type, client_id, ip, at FROM events WHERE user_id = $1 ORDER BY at DESC, id DESC LIMIT 30',
+      [userId],
+    );
+    const left = await this.one(
+      'SELECT count(*)::int AS n FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL',
+      [userId],
+    );
+    return { user, devices, apps, events, recoveryLeft: left.n, currentDeviceId };
+  }
+
+  async rename(userId, name) {
+    const display = String(name ?? '').trim();
+    if (!display || display.length > 100) throw new AuthError('A név megadása kötelező.', 'bad_name');
+    await this.pool.query('UPDATE users SET name = $2 WHERE id = $1', [userId, display]);
+  }
+
+  async changeEmail(userId, newEmail, ip) {
+    const address = normalizeEmail(newEmail);
+    const other = await this.findUserByEmail(address);
+    if (other && other.id !== userId) throw new AuthError('Ilyen e-mail címmel már van felhasználó.', 'exists');
+    await this.pool.query('UPDATE users SET email = $2 WHERE id = $1', [userId, address]);
+    await this.event(userId, 'email_changed', { ip });
+  }
+
+  async changePassword(userId, newPassword, ip) {
+    const user = await this.getUser(userId);
+    const problem = passwordProblem(newPassword, user.email);
+    if (problem) throw new AuthError(problem, 'bad_password');
+    const hash = await this.hasher.hash(newPassword);
+    await this.pool.query(
+      "UPDATE identities SET secret_hash = $2 WHERE user_id = $1 AND provider = 'password'",
+      [userId, hash],
+    );
+    await this.event(userId, 'password_changed', { ip });
+  }
+
+  /** A secret for a new authenticator, and the tag that lets the form carry it. */
+  newRebind(userId) {
+    const secret = newTotpSecret();
+    return { secret, tag: this.box.sign(`rebind:${userId}:${secret}`) };
+  }
+
+  async rebindTotp(userId, { secret, tag, code }, ip) {
+    if (typeof secret !== 'string' || tag !== this.box.sign(`rebind:${userId}:${secret}`)) {
+      throw new AuthError('Az oldal lejárt, töltsd be újra.', 'expired');
+    }
+    if (matchTotp(secret, String(code ?? '').trim(), 0, this.now().getTime()) === null) {
+      throw new AuthError('A kód nem egyezik.', 'bad_code');
+    }
+    await this.pool.query(
+      `INSERT INTO totp (user_id, secret_enc, last_step, created_at) VALUES ($1, $2, 0, $3)
+       ON CONFLICT (user_id) DO UPDATE SET secret_enc = EXCLUDED.secret_enc, last_step = 0`,
+      [userId, this.box.seal(secret), this.now()],
+    );
+    await this.event(userId, 'totp_rebound', { ip });
+  }
+
+  async newRecoveryCodes(userId, ip) {
+    const codes = await transaction(this.pool, (db) => this.#replaceRecoveryCodes(userId, db));
+    await this.event(userId, 'recovery_renewed', { ip });
+    return codes;
+  }
+
+  /** The user breaks the link with an application: its sessions end, the next login asks again. */
+  async unlink(userId, clientId, ip) {
+    await this.signOutOfClient(userId, clientId, 'unlinked');
+    await this.pool.query('DELETE FROM links WHERE user_id = $1 AND client_id = $2', [userId, clientId]);
+    await this.event(userId, 'unlinked', { clientId, ip });
+  }
+
+  // ---------------------------------------------------------------------------- maintenance
+
+  async cleanup() {
+    const now = this.now();
+    const week = new Date(now.getTime() - 7 * DAY);
+    const run = (sql, params) => this.pool.query(sql, params).then((r) => r.rowCount);
+    return {
+      codes: await run('DELETE FROM auth_codes WHERE expires_at < $1', [new Date(now.getTime() - 60 * MINUTE)]),
+      attempts: await run('DELETE FROM login_attempts WHERE at < $1', [new Date(now.getTime() - DAY)]),
+      events: await run('DELETE FROM events WHERE at < $1', [new Date(now.getTime() - 90 * DAY)]),
+      appSessions: await run('DELETE FROM app_sessions WHERE revoked_at < $1', [week]),
+      devices: await run(
+        'DELETE FROM device_sessions WHERE revoked_at < $1 OR expires_at < $1',
+        [week],
+      ),
+      orphans: await run(
+        `DELETE FROM app_sessions a WHERE NOT EXISTS
+           (SELECT 1 FROM device_sessions d WHERE d.id = a.device_session_id)`,
+        [],
+      ),
+      setups: await run('DELETE FROM setup_tokens WHERE expires_at < $1', [week]),
+    };
+  }
+
+  // ------------------------------------------------------------------------------ admin ops
+
+  async revokeAllOfUser(userId, reason) {
+    await this.#revokeUserSessions(userId, reason);
+  }
+}
+
+export { randomToken };

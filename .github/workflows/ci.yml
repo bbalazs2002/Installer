@@ -49,6 +49,9 @@ jobs:
       - name: Module tests (the database module, in a process of its own)
         run: python -m unittest discover -s modules/database/tests -t modules/database -v
 
+      - name: Module tests (the auth module, in a process of its own)
+        run: python -m unittest discover -s modules/auth/tests -t modules/auth -v
+
       - name: Build the zipapp and smoke-test it
         run: |
           python scripts/build_pyz.py dist/installer.pyz
@@ -58,3 +61,47 @@ jobs:
         run: |
           python scripts/build_module.py database dist/database
           (cd dist/database && sha256sum --check SHA256SUMS)
+
+      - name: Build the auth module (with its Docker image) and check its assets
+        if: matrix.python == '3.12'
+        run: |
+          python scripts/build_module.py auth dist/auth
+          (cd dist/auth && sha256sum --check SHA256SUMS)
+
+  auth-service:
+    name: Auth service (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24"]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: modules/auth/service
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install the dependencies exactly as the lockfile says
+        run: npm ci
+
+      - name: Tests (a real PostgreSQL)
+        env:
+          TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
+        run: npm test
+
+      - name: Known vulnerabilities of the production dependencies
+        run: npm audit --omit=dev --audit-level=high

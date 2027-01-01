@@ -4,6 +4,7 @@ name: Module release
 # with the assets the core downloads:
 #   module.json    the descriptor
 #   <name>.pyz     the module's code
+#   any other file the descriptor lists under "files" (the auth module's Docker image)
 #   SHA256SUMS     the sums of the files above
 
 on:
@@ -59,5 +60,6 @@ jobs:
           # reads releases/latest, which has to stay the core's.
           flags="--latest=false"
           case "$TAG" in *-v*-*) flags="--latest=false --prerelease" ;; esac
-          gh release create "$TAG" "dist/$NAME/module.json" "dist/$NAME/$NAME.pyz" \
-            "dist/$NAME/SHA256SUMS" --title "$TAG" --generate-notes --verify-tag $flags
+          assets=$(awk -v dir="dist/$NAME" '{ print dir "/" $2 }' "dist/$NAME/SHA256SUMS")
+          gh release create "$TAG" $assets "dist/$NAME/SHA256SUMS" --title "$TAG" \
+            --generate-notes --verify-tag $flags

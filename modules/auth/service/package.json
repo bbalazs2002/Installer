@@ -1,0 +1,17 @@
+{
+  "name": "installer-auth",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The central login service of the installer's auth module.",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js"
+  },
+  "dependencies": {
+    "@node-rs/argon2": "^2.0.2",
+    "pg": "^8.13.0",
+    "qrcode-generator": "^1.4.4"
+  }
+}

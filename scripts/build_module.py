@@ -5,13 +5,16 @@ Usage: ``python scripts/build_module.py <name> [output-dir]`` (default ``dist/<n
 
 The code archive holds only the module's package (``installer_<name>``), no tests and no caches.
 The core loads it with ``zipimport``, so it is a plain zip, not a zipapp. Extra files named in
-``module.json`` (``files``) are copied from the module's folder next to it.
+``module.json`` (``files``) are copied from the module's folder next to it. A module that has
+to build one of them (the auth module's Docker image) ships ``build_assets.py``: it is run as
+``python build_assets.py <output-dir>`` first, and a file it made there is not copied over.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -40,7 +43,12 @@ def build(name: str, output: Path) -> Path:
             archive.write(path, path.relative_to(package.parent).as_posix())
 
     (output / "module.json").write_bytes(descriptor_path.read_bytes())
+    builder = module / "build_assets.py"
+    if builder.is_file():
+        subprocess.run([sys.executable, str(builder), str(output.resolve())], check=True, cwd=module)
     for extra in descriptor.get("files", []):
+        if (output / extra).is_file():
+            continue  # made by build_assets.py
         source = module / extra
         if not source.is_file():
             raise SystemExit(f"Missing extra file: {source}")

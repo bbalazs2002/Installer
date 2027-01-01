@@ -24,3 +24,5 @@ vault.enc
 *.dump
 .idea/
 .vscode/
+
+node_modules/

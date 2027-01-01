@@ -1,0 +1,27 @@
+:root { color-scheme: light dark; --fg: #1d2330; --bg: #f5f6f8; --card: #fff; --line: #ccd1da; --accent: #1f5fbf; --bad: #b3261e; --good: #1b6e3a; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e6e9ef; --bg: #14171d; --card: #1e232c; --line: #39414f; --accent: #6ea2f5; --bad: #f2867f; --good: #6fd08f; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+main { margin: 2rem auto; padding: 0 1rem; }
+main.narrow { max-width: 26rem; }
+main.wide { max-width: 52rem; }
+h1 { font-size: 1.5rem; margin: 0 0 .5rem; }
+h2 { font-size: 1.1rem; margin: 1.5rem 0 .5rem; }
+.lead { color: inherit; opacity: .8; margin-top: 0; }
+.card, section { background: var(--card); border: 1px solid var(--line); border-radius: .5rem; padding: 1rem; margin: 0 0 1rem; }
+label { display: block; margin: .75rem 0; font-weight: 600; }
+input[type=text], input[type=email], input[type=password] { display: block; width: 100%; padding: .5rem; margin-top: .25rem; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: .3rem; }
+button, .button { font: inherit; padding: .5rem 1rem; border-radius: .3rem; border: 1px solid var(--line); background: var(--card); color: inherit; cursor: pointer; text-decoration: none; display: inline-block; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:disabled { opacity: .6; cursor: wait; }
+form.inline { display: inline; }
+.row { display: flex; gap: .5rem; justify-content: space-between; margin-top: 1rem; }
+.notice { padding: .5rem .75rem; border-radius: .3rem; border: 1px solid; }
+.notice.error, .error { color: var(--bad); }
+.notice.ok { color: var(--good); }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.codes { columns: 2; list-style: none; padding: 0; font-size: 1.1rem; }
+.qr svg { width: 12rem; height: 12rem; display: block; margin: 0 auto; background: #fff; }
+.secret code { font-size: 1.1rem; word-break: break-all; }
+[hidden] { display: none !important; }

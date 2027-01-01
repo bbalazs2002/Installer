@@ -211,6 +211,12 @@ operations; the difference is only who answers the questions. There is no `--yes
 | `installer database start\|restart` / `stop --confirm STOP` | control the container |
 | `installer database migrate-data [--confirm MIGRATE]` | move the server's data into `database/data` (dump, stop, copy, start; the old volume stays) |
 | `installer database viewer-password [--rotate]` | print (or renew) the password of the outside login |
+| `installer auth status [--json]` | the state of the sign-in service (read-only) |
+| `installer auth start\|restart` / `stop --confirm STOP` | control the service |
+| `installer auth user add\|list\|show\|reset\|disable\|enable\|unlock\|delete` | accounts (`add` prints the invite link) |
+| `installer auth client add\|list\|show\|rotate\|remove` / `access grant\|revoke` | applications that are not installed by the installer; who may use a `listed` one |
+| `installer auth backup` / `backups` / `restore SET --confirm installer_auth` | dump and restore the service's database |
+| `installer auth config [NAME=VALUE ...]` / `rotate-key --confirm ROTATE` | the settings; the key of the authenticator secrets |
 | `installer self-update [--check] [--json]` | update `installer.pyz` itself |
 
 The commands of a module are `installer <module> <command>`; they exist once the module is
@@ -342,6 +348,44 @@ the installer only *used* a container somebody had started by hand; since 0.5 it
 - **Take care.** `dbviewer` can change and delete the data of **every** application, so the
   protection against a wrong `DELETE` is the backup (`installer backup`). Postgres has no
   server-side limit on the number of affected rows.
+
+## The auth module
+
+`installer modules install auth` (it needs the `database` module, installed first if it is
+missing) sets up a **central sign-in**: one service where people have an account (e-mail,
+password and a code from an authenticator app), and any application that lists `modules.auth` in
+its `deploy.json` lets that service sign its users in. The service is a small Node container
+(`installer-auth`, image built in CI and loaded from the release, nothing is built on the
+server); its database (`installer_auth`) is created by the `database` module.
+
+- **Install.** `installer modules install auth --public-url https://auth.example.com
+  [--admin-email E --admin-name N] [--ui-port 2590] [--api-port 2591]`. It prints the link where
+  the first administrator sets a password and the authenticator (and gets ten one-time recovery
+  codes). The pages listen on `127.0.0.1:2590`: put your Apache (with https) in front of it. The
+  API (`127.0.0.1:2591`) is for applications and is reachable inside Docker as `http://auth:2591`;
+  do not expose it.
+- **Where things are.** `<installer directory>/auth/`: `docker-compose.yml`, `service.env`
+  (mode 600: database URL, the key that encrypts the authenticator secrets, the settings),
+  `auth.json` (no secrets) and `backups/`. `installer auth config` lists the settings you may
+  change (lock limits, session lengths, trusted proxies).
+- **People.** There is no self-registration: a maintainer runs `installer auth user add --email
+  E --name N` and sends the link. `user reset` gives a new link when somebody lost the password
+  or the phone. Five failed logins **lock an account** until a maintainer runs `installer auth
+  user unlock E`; an address with too many failures is also blocked for 15 minutes. A browser
+  login lasts 14 days of inactivity and 90 days at most; an application that keeps checking its
+  session keeps it alive.
+- **Applications.** One that is installed with `modules.auth` gets a client and five variables
+  (see [the client contract](modules/auth/docs/client-contract.md)); `installer auth client add`
+  registers one the installer does not manage (its secret is printed once, or written with
+  `--secret-file PATH [--secret-owner USER]` into a file of mode 600; changing the owner needs
+  root, otherwise the command says which `sudo chown` to run).
+- **Backups and updates.** `installer auth backup` dumps the database; an update dumps it first.
+  `installer auth restore SET --confirm installer_auth` brings a dump back. There is no `rollback`
+  command: a failed update puts the old release back on its own.
+- **Take care.** The service makes no outgoing connection; the installer prints an optional
+  firewall rule to make sure. `dbviewer` (see the database module) can read and change the
+  service's tables like any other database, so whoever has that password has the power of an
+  administrator of the service.
 
 ## What lives where on the server
 
