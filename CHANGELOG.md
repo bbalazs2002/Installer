@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **New module `auth`** (`auth-v1.0.0`, in `modules/auth/`): a central sign-in service (a Node
+  container) with accounts (password + authenticator app), a sign-in for every application that
+  asks for it (`modules.auth` in `deploy.json`), its own commands (`installer auth ...`) and a
+  menu. The core is unchanged; the module builds on 1.1.0. Module releases may now carry a built
+  asset: `scripts/build_module.py` runs a module's `build_assets.py` (the auth module builds its
+  Docker image, `auth-image.tar.gz`), and `module-release.yml` uploads every file of
+  `SHA256SUMS`.
+
 ## 1.1.0
 
 Additions to the module contract, for modules that keep a service of their own and depend on

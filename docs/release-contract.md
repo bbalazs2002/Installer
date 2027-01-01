@@ -250,6 +250,17 @@ the installer hard-codes nothing and reads everything from the downloaded `deplo
     `schemaVersion` 1 and 2 (already installed ones included) keep working: the key is read as
     `modules.database`. In a `schemaVersion: 3` release the top-level key is an error, and a
     `modules` section needs `schemaVersion: 3`.
+  The section of the **`auth`** module (the central sign-in, see
+  [the auth module](../modules/auth/docs/client-contract.md)):
+  - `required: true`, `callbackPath` (where the application receives the sign-in, a path such as
+    `/auth/callback`), `access` (`all` for every account of the service, or `listed` for the
+    accounts a maintainer lists), `description` (the name people see, default: the application's
+    name) and `env` (optional renames of the five variables: `publicUrl`, `apiUrl`, `clientId`,
+    `clientSecret`, `redirectUri`). The installer fills in `AUTH_PUBLIC_URL`, `AUTH_API_URL`,
+    `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET` and `AUTH_REDIRECT_URI` (none of them may be listed in
+    `env[]`), and puts the variable `AUTH_NETWORK` into `compose.env`: the compose file joins that
+    external network to reach the service as `http://auth:2591`. The application's public address
+    is asked (`--auth-public-url`). `AUTH_REDIRECT_URI` can be changed with `installer env set`.
 - **`env[]`** items:
   - `name`, `description`, `default`;
   - `fixed`: a fixed value that is never asked;
