@@ -8,7 +8,14 @@ Two kinds of files live in an installation's ``backups`` directory:
 ``<version>`` is the version *whose data it holds* (the version installed when it was made).
 All the files of one backup run share the timestamp and the version and form a *backup set*.
 
-Retention: a file older than a year is deleted, **except** the newest file of its series (the
+Two rules keep the folder from growing:
+
+* **By count.** Every backup the installer makes by itself before an update is marked
+  ``.auto`` (``<db>-<version>-<UTC timestamp>.auto.dump``); after each one only the newest N of
+  each series stay (N is ``backups.keep`` of ``deploy.json``, default 2). Backups nobody marked
+  (made with ``installer backup``, before a restore, at removal, or by an older installer) are
+  never counted and never deleted by this rule.
+* **By age.** A file older than a year is deleted, **except** the newest file of its series (the
 database dumps are one series, every volume is another), so something is always left to
 restore from, however old. Only files of exactly these shapes inside the installation's own
 ``backups`` directory are ever listed or deleted, and every deletion is logged.
@@ -28,16 +35,18 @@ from .logging_ import Logger
 from .plan import BackupRef
 
 RETENTION_DAYS = 365
+DEFAULT_KEEP_BACKUPS = 2  # automatic backups kept per series
+AUTO_MARK = ".auto"
 PRE_RESTORE = "pre-restore"
 BACKUP_FILE_MODE = 0o600
 _VERSION_RE = r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+?)?"
 _NAME_RE = re.compile(
     rf"^(?P<db>[a-z][a-z0-9_]*)-(?P<ver>{PRE_RESTORE}|{_VERSION_RE})-"
-    r"(?P<ts>\d{8}T\d{6}Z)\.dump$"
+    r"(?P<ts>\d{8}T\d{6}Z)(?P<auto>\.auto)?\.dump$"
 )
 _VOLUME_NAME_RE = re.compile(
     rf"^(?P<db>[a-z][a-z0-9_]*)-(?P<ver>{PRE_RESTORE}|{_VERSION_RE})-"
-    r"(?P<ts>\d{8}T\d{6}Z)\.tar\.gz$"
+    r"(?P<ts>\d{8}T\d{6}Z)(?P<auto>\.auto)?\.tar\.gz$"
 )
 KIND_DATABASE = "db"
 KIND_VOLUME = "volume"
@@ -52,6 +61,7 @@ class BackupFile:
     size: int
     modified: datetime
     kind: str = KIND_DATABASE
+    automatic: bool = False  # made by the installer before an update (see the count rule)
 
     @property
     def series(self) -> str:
@@ -102,6 +112,7 @@ def _list(
                 size=stat.st_size,
                 modified=datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc),
                 kind=kind,
+                automatic=match["auto"] is not None,
             )
         )
     return sorted(files, key=lambda f: f.created, reverse=True)
@@ -181,6 +192,62 @@ def old_backups(
             newest[item.series] = item
     limit = now - timedelta(days=days)
     return [f for f in files if f.modified < limit and newest[f.series].path != f.path]
+
+
+def automatic_path(path: Path) -> Path:
+    """``path`` with the automatic mark in front of its extension."""
+    for extension in (".tar.gz", ".dump"):
+        if path.name.endswith(extension):
+            stem = path.name[: -len(extension)]
+            if stem.endswith(AUTO_MARK):
+                return path
+            return path.with_name(stem + AUTO_MARK + extension)
+    return path
+
+
+def mark_automatic(path: Path, log: Logger) -> Path:
+    """Mark a backup the installer made by itself before an update; returns its new path.
+
+    Marking is by renaming, after the backup is complete. If it fails the file keeps its name
+    and so stays unmarked, which means it is never deleted by the count rule.
+    """
+    target = automatic_path(path)
+    if target == path:
+        return path
+    try:
+        if target.exists():
+            return path
+        path.rename(target)
+    except OSError as exc:
+        log.warning(f"Marking the backup {path.name} as automatic failed: {exc}")
+        return path
+    return target
+
+
+def surplus_automatic(files: Sequence[BackupFile], keep: int) -> list[BackupFile]:
+    """The automatic backups beyond the newest ``keep`` of each series.
+
+    Unmarked files and the ones made before a restore are never included.
+    """
+    seen: dict[str, int] = {}
+    surplus: list[BackupFile] = []
+    for item in sorted(files, key=lambda f: (f.created, f.modified), reverse=True):
+        if not item.automatic or item.version == PRE_RESTORE:
+            continue
+        seen[item.series] = seen.get(item.series, 0) + 1
+        if seen[item.series] > max(1, keep):
+            surplus.append(item)
+    return surplus
+
+
+def prune_automatic(
+    directory: Path, keep: int, log: Logger, database: str | None = None
+) -> list[BackupFile]:
+    """Delete the automatic backups beyond the newest ``keep`` of each series (logged)."""
+    surplus = surplus_automatic(list_all_backups(directory, database), keep)
+    if surplus:
+        delete_backups(directory, surplus, log)
+    return surplus
 
 
 def delete_backups(directory: Path, files: Sequence[BackupFile], log: Logger) -> int:

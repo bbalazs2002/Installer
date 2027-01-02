@@ -253,6 +253,19 @@ class InvalidManifestTests(unittest.TestCase):
             with self.subTest(keep=bad), self.assertRaises(ManifestError):
                 parse_manifest(data)
 
+    def test_backups_keep(self) -> None:
+        self.assertEqual(parse_manifest(example()).backups_keep, 2)
+        data = example()
+        data["backups"] = {"keep": 5}
+        self.assertEqual(parse_manifest(data).backups_keep, 5)
+        data["backups"] = {}
+        self.assertEqual(parse_manifest(data).backups_keep, 2)
+        for bad in [{"keep": 0}, {"keep": "2"}, {"keep": 101}, 3]:
+            data = example()
+            data["backups"] = bad
+            with self.subTest(backups=bad), self.assertRaises(ManifestError):
+                parse_manifest(data)
+
 
 def v2(**extra: Any) -> dict[str, Any]:
     data = copy.deepcopy(EXAMPLE)

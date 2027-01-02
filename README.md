@@ -26,7 +26,7 @@ standard library and tools the server already has (`whiptail`, `openssl`, `docke
 - **Data volumes** (bind directories below the application's own folder, which may be links or
   mount points to another disk): every volume is archived
   (`.tar.gz`) together with the database dump before each update, can be restored, and the
-  archives expire with the dumps. Backups older than a year are deleted, but the newest backup of
+  archives expire with the dumps. The backups the installer makes before an update are marked `.auto` and only the newest two of each series stay (`"backups": {"keep": N}` in `deploy.json` changes that; backups a person made are never counted). Backups older than a year are deleted, but the newest backup of
   the database and of each volume is always kept. `installer status` shows where each volume's
   data really is and how much room is left there. See
   [Data on another disk](#data-on-another-disk).

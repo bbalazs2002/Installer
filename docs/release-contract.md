@@ -347,7 +347,15 @@ again if the operation is cancelled. Every archive is read back completely befor
   and restore any part of any set. A restore asks for the database name (database) or the
   application name (volumes), saves the current state first (`…-pre-restore-…`), and replaces
   the *contents* of the database or volume.
-- **Retention:** files older than a year can be deleted, **except that the newest file of each
+- **Retention by count:** the files the installer makes by itself before an update are marked
+  `.auto` in their name (`<db>-<version>-<time>.auto.dump`, `….auto.tar.gz`). Right after such a
+  backup only the newest **N** of each series stay (N = `backups.keep` in `deploy.json`, an
+  integer 1 to 100, default **2**; the backup just made counts). Backups without the mark are never
+  counted or deleted by this rule: those a person made (`installer backup`), the ones made before
+  a restore (`pre-restore`), the last copy when an application is removed, and all made by
+  installers before 1.2.1. A big image with a large data set may want `"backups": {"keep": 1}`.
+  (Releases are separate: `keep` is how many earlier *releases* stay.)
+- **Retention by age:** files older than a year can be deleted, **except that the newest file of each
   series (the database dumps; each volume) is always kept**, however old it is. The files of
   one set expire together.
 - Updates, backups and restores never delete a volume: no `docker volume rm`, no prune, and the

@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .appmodules import AppModules
-from .backup import backup_refs, offer_retention
+from .backup import backup_refs, mark_automatic, offer_retention, prune_automatic
 from .channel import Channel, Decision, Option, Question
 from .composediff import review_compose, review_new_compose
 from .docker import Docker, DockerError
@@ -815,6 +815,25 @@ class Installer:
         series = list(self.modules.series(prior).values())
         if not run.module_backups and not volumes:
             return
+        # What the installer made by itself is marked, so that only these count against the
+        # limit (backups a person made are never touched), and the newest few are kept.
+        run.module_backups = {
+            name: mark_automatic(path, d.log) for name, path in run.module_backups.items()
+        }
+        run.volume_backups = [
+            (volume, mark_automatic(path, d.log)) for volume, path in run.volume_backups
+        ]
+        removed = prune_automatic(
+            run.layout.backups,
+            run.manifest.backups_keep,
+            d.log,
+            series[0] if series else None,
+        )
+        if removed:
+            d.log.info(
+                f"{len(removed)} older automatic backup file(s) were deleted "
+                f"(the newest {run.manifest.backups_keep} are kept)."
+            )
         run.auto_delete_backups = offer_retention(
             d.channel,
             d.log,

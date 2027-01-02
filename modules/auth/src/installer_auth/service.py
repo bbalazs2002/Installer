@@ -21,6 +21,7 @@ from installer.modulecontract import (
 
 from .config import (
     AUTH_NETWORK,
+    BACKUPS_KEEP,
     CONTAINER,
     DATABASE_SECTION,
     DB_NAME,
@@ -249,10 +250,40 @@ class AuthService:
         self.ctx.log.redactor.register(url)
         return made.record, url
 
-    def dump(self, state: AuthState, version: str) -> Path | None:
+    def dump(self, state: AuthState, version: str, *, automatic: bool = False) -> Path | None:
+        """A dump of the service's database. ``automatic`` (before an update): the dump is
+        marked, and only the newest :data:`BACKUPS_KEEP` automatic ones stay. Dumps a person
+        asked for are never marked, so they are never deleted this way."""
         handle, request = self._database(state.database)
         self.backups_dir.mkdir(parents=True, exist_ok=True)
-        return handle.module.backup(request, version, self.backups_dir, self.ctx.clock())
+        made = handle.module.backup(request, version, self.backups_dir, self.ctx.clock())
+        if made is None or not automatic:
+            return made
+        try:  # installers before 1.2.1 lack these: the dump then stays as it is
+            from installer.backup import mark_automatic, prune_automatic
+        except ImportError:
+            return made
+        made = mark_automatic(made, self.ctx.log)
+        prune_automatic(
+            self.backups_dir, BACKUPS_KEEP, self.ctx.log, handle.module.dump_series(state.database)
+        )
+        return made
+
+    def remove_old_images(self, current: str, *also: str) -> None:
+        """Delete the images of the earlier releases (best effort: one that is still in use, or
+        already gone, is only logged). ``current`` is never touched."""
+        versions: set[str] = set()
+        releases = self.ctx.module_dir / "releases"
+        if releases.is_dir():
+            versions.update(p.name for p in releases.iterdir() if p.is_dir())
+        images = {f"installer-auth:{v}" for v in versions} | set(also)
+        for image in sorted(images - {current}):
+            try:
+                if self.ctx.docker.image_exists(image):
+                    self.ctx.docker.remove_image(image)
+                    self.ctx.log.info(f"The old image {image} was removed.")
+            except Exception as exc:  # noqa: BLE001 - cleaning up must never fail an update
+                self.ctx.log.warning(f"The old image {image} could not be removed: {exc}")
 
     def restore_dump(self, state: AuthState, path: Path, prepare: Any) -> None:
         handle, request = self._database(state.database)

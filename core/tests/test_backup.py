@@ -6,6 +6,7 @@ from pathlib import Path
 
 from installer.backup import (
     PRE_RESTORE,
+    automatic_path,
     backup_filename,
     backup_refs,
     create_private_file,
@@ -14,8 +15,11 @@ from installer.backup import (
     list_all_backups,
     list_backups,
     list_volume_backups,
+    mark_automatic,
     offer_retention,
     old_backups,
+    prune_automatic,
+    surplus_automatic,
     volume_backup_filename,
 )
 from installer.logging_ import Logger
@@ -324,3 +328,72 @@ class NewestIsAlwaysKeptTests(BackupTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CountRuleTests(BackupTestCase):
+    def test_the_mark_is_part_of_the_name_and_is_read_back(self) -> None:
+        self.make("investment-0.2.0-20261101T000000Z.auto.dump")
+        self.make("investment-0.2.0-20261101T000000Z.dump")
+        self.make("data-0.2.0-20261101T000000Z.auto.tar.gz")
+        self.make("investment-0.2.0-20261102T000000Z.auto.auto.dump")  # not a backup
+        found = {f.path.name: f.automatic for f in list_all_backups(self.dir)}
+        self.assertEqual(
+            found,
+            {
+                "investment-0.2.0-20261101T000000Z.auto.dump": True,
+                "investment-0.2.0-20261101T000000Z.dump": False,
+                "data-0.2.0-20261101T000000Z.auto.tar.gz": True,
+            },
+        )
+
+    def test_marking_renames_and_is_safe_to_repeat(self) -> None:
+        path = self.make("investment-0.2.0-20261101T000000Z.dump")
+        marked = mark_automatic(path, self.log)
+        self.assertEqual(marked.name, "investment-0.2.0-20261101T000000Z.auto.dump")
+        self.assertTrue(marked.exists() and not path.exists())
+        self.assertEqual(mark_automatic(marked, self.log), marked)
+        self.assertEqual(automatic_path(marked), marked)
+        volume = self.make("data-0.2.0-20261101T000000Z.tar.gz")
+        self.assertEqual(
+            mark_automatic(volume, self.log).name, "data-0.2.0-20261101T000000Z.auto.tar.gz"
+        )
+
+    def test_a_file_that_cannot_be_marked_stays_unmarked(self) -> None:
+        path = self.make("investment-0.2.0-20261101T000000Z.dump")
+        self.make("investment-0.2.0-20261101T000000Z.auto.dump")  # the target is taken
+        self.assertEqual(mark_automatic(path, self.log), path)
+        self.assertTrue(path.exists())
+
+    def test_only_automatic_backups_beyond_the_newest_keep_are_surplus(self) -> None:
+        for day in range(1, 6):
+            self.make(f"investment-0.{day}.0-2026110{day}T000000Z.auto.dump")
+            self.make(f"data-0.{day}.0-2026110{day}T000000Z.auto.tar.gz")
+        manual = self.make("investment-0.1.0-20250101T000000Z.dump")
+        restore = self.make(f"investment-{PRE_RESTORE}-20250102T000000Z.dump")
+        restore_auto = self.make(f"investment-{PRE_RESTORE}-20250103T000000Z.auto.dump")
+        files = list_all_backups(self.dir)
+        names = sorted(f.path.name for f in surplus_automatic(files, 2))
+        self.assertEqual(
+            names,
+            sorted(
+                [f"investment-0.{d}.0-2026110{d}T000000Z.auto.dump" for d in (1, 2, 3)]
+                + [f"data-0.{d}.0-2026110{d}T000000Z.auto.tar.gz" for d in (1, 2, 3)]
+            ),
+        )
+        self.assertFalse(
+            {manual, restore, restore_auto} & {f.path for f in surplus_automatic(files, 2)}
+        )
+        self.assertEqual(len(surplus_automatic(files, 5)), 0)
+        self.assertEqual(len(surplus_automatic(files, 0)), 8)  # at least one is always kept
+
+    def test_prune_deletes_and_never_leaves_the_folder(self) -> None:
+        for day in range(1, 4):
+            self.make(f"investment-0.{day}.0-2026110{day}T000000Z.auto.dump")
+        other = self.make("other_db-0.1.0-20261101T000000Z.auto.dump")
+        removed = prune_automatic(self.dir, 1, self.log, "investment")
+        self.assertEqual(len(removed), 2)
+        self.assertEqual(
+            sorted(p.name for p in self.dir.iterdir() if p.name.startswith("investment")),
+            ["investment-0.3.0-20261103T000000Z.auto.dump"],
+        )
+        self.assertTrue(other.exists())  # another database's file is not this app's
