@@ -55,11 +55,12 @@ export function layout(view, { page, title, heading = title, lead = '', notice =
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${h(title)}</title>
+<link rel="icon" type="image/svg+xml" href="/static/logo.svg">
 ${stylesheets(view)}
 </head>
 <body id="page" class="page page-${page}" data-page="${page}"${app}>
 <main id="main" class="main ${wide ? 'main-wide' : 'main-narrow'}">
-${brandHeader(view)}
+${brandHeader(view)}${view.brand ? '' : '<img id="auth-logo" class="auth-logo" src="/static/logo.svg" alt="" width="56" height="56">'}
 <h1 id="page-title" class="page-title">${h(heading)}</h1>
 ${lead ? `<p id="page-lead" class="page-lead">${h(lead)}</p>` : ''}
 ${note}

@@ -295,6 +295,8 @@ The first release.
 ## Modules
 
 - **`database`**: see 1.0.0 below (released with the core's modularization).
+- **`auth` 1.4.1**: the service has a logo (`/static/logo.svg`): it is the tab icon of every page
+  and shows above the title on the pages that carry no application's look.
 - **`auth` 1.4.0**: deleting an account. A person can delete their own account on the profile page
   (they type their e-mail address and confirm with the password and a code); the menu has
   *Delete an account* for the maintainer (the address is typed there as well; `installer auth user

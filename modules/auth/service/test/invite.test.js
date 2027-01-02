@@ -421,4 +421,18 @@ describe('invitations and the rest of 1.3.0', { skip }, () => {
     await world.admin.userDelete({ email: second.email });
     assert.equal((await world.pool.query('SELECT 1 FROM users WHERE id = $1', [first.user.id])).rowCount, 1);
   });
+
+  test('the service has its own logo: the tab icon and the central pages; an application page keeps its own look', async () => {
+    const plain = await (await new Browser().go(ui, '/login')).text();
+    assert.match(plain, /<link rel="icon" type="image\/svg\+xml" href="\/static\/logo.svg">/);
+    assert.match(plain, /<img id="auth-logo"/);
+    const svg = await new Browser().go(ui, '/static/logo.svg');
+    assert.equal(svg.status, 200);
+    assert.equal(svg.headers.get('content-type'), 'image/svg+xml');
+    assert.match(await svg.text(), /^<svg /);
+    const pkce = pkcePair();
+    const branded = await (await new Browser().go(ui, `/login?next=${encodeURIComponent(`/authorize?${authorizeQuery('shop', pkce)}`)}`)).text();
+    assert.match(branded, /data-app="shop"/);
+    assert.doesNotMatch(branded, /id="auth-logo"/);
+  });
 });

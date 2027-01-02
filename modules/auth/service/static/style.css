@@ -19,6 +19,7 @@ h2 { font-size: 1.1rem; margin: 1.5rem 0 .5rem; }
 .field-input { display: block; width: 100%; padding: .5rem; margin-top: .25rem; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: .3rem; }
 .button { font: inherit; padding: .5rem 1rem; border-radius: .3rem; border: 1px solid var(--line); background: var(--card); color: inherit; cursor: pointer; text-decoration: none; display: inline-block; }
 .button-danger { border-color: #b3261e; color: #b3261e; }
+.auth-logo { display: block; margin: 0 auto 1rem; }
 .button-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .button:disabled { opacity: .6; cursor: wait; }
 form.inline { display: inline; }
