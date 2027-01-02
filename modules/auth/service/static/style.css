@@ -22,6 +22,7 @@ h2 { font-size: 1.1rem; margin: 1.5rem 0 .5rem; }
 .button:disabled { opacity: .6; cursor: wait; }
 form.inline { display: inline; }
 .button-row { display: flex; gap: .5rem; justify-content: space-between; margin-top: 1rem; }
+.button-row-start { justify-content: flex-start; flex-wrap: wrap; }
 .notice { padding: .5rem .75rem; border-radius: .3rem; border: 1px solid; }
 .notice-error, .form-error { color: var(--bad); }
 .notice-ok { color: var(--good); }

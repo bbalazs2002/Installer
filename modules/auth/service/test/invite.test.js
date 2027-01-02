@@ -365,4 +365,19 @@ describe('invitations and the rest of 1.3.0', { skip }, () => {
     const css = await new Browser().go(ui, '/brand/pub/style.css');
     assert.equal(css.headers.get('content-security-policy'), "default-src 'none'; sandbox");
   });
+
+  test('the profile: the device buttons are clean, the password is asked twice, the phone is changed', async () => {
+    const user = await newUser();
+    const browser = await signedIn(user);
+    const html = await (await browser.go(ui, '/profile')).text();
+    assert.doesNotMatch(html, />\s*button-primary\s*</, 'no stray class name shows as text');
+    assert.match(html, /<div class="button-row button-row-start">/);
+    assert.match(html, /name="password2"/);
+    assert.match(html, /href="\/profile\/totp">Change phone</);
+    const mismatch = await browser.go(ui, '/profile/password', {
+      method: 'POST',
+      form: { _csrf: browser.csrf, password: `${PASSWORD}a`, password2: `${PASSWORD}b`, current_password: PASSWORD, current_code: '000000' },
+    });
+    assert.match(await mismatch.text(), /The two passwords do not match/);
+  });
 });

@@ -517,6 +517,7 @@ export function createUi({ auth, config }) {
       profileAction(
         ctx,
         async (b) => {
+          if (b.password !== b.password2) throw new AuthError('The two passwords do not match.', 'bad_password');
           await reauth(ctx, b);
           await auth.changePassword(ctx.device.user_id, b.password, ctx.ip);
         },

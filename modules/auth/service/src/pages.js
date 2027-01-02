@@ -326,12 +326,12 @@ export function profilePage({ view, csrf, data, notice: note = '', error: proble
     wide: true,
     body: `${back ? `<p id="profile-back" class="profile-back"><a class="button" href="${h(back.href)}">${h(t('Back to {app}', { app: back.name }))}</a></p>` : ''}<section class="card"><h2>${h(t('Connected applications'))}</h2><table><thead><tr><th>${h(t('Application'))}</th><th>${h(t('Last used'))}</th><th></th></tr></thead><tbody>${appRows}</tbody></table></section>
 <section class="card"><h2>${h(t('Signed-in devices'))}</h2><table><thead><tr><th>${h(t('Device'))}</th><th>${h(t('Last activity'))}</th><th>${h(t('Applications'))}</th></tr></thead><tbody>${deviceRows}</tbody></table>
-${post('/profile/logout-others', t('Sign out of the other devices'))} ${post('/profile/logout-everywhere', t('Sign out everywhere'))} ${post('/logout', t('Sign out'), 'button-primary')}</section>
+<div class="button-row button-row-start">${post('/profile/logout-others', t('Sign out of the other devices'))}${post('/profile/logout-everywhere', t('Sign out everywhere'))}${post('/logout', t('Sign out'), '', 'button-primary')}</div></section>
 <section class="card"><h2>${h(t('Name'))}</h2><form method="post" action="/profile/name">${csrfField(csrf)}${input(t('Name'), `type="text" name="name" value="${h(user.name)}" required maxlength="100"`)}<button type="submit" class="button">${h(t('Save'))}</button></form></section>
 <section class="card"><h2>${h(t('E-mail address'))}</h2><form method="post" action="/profile/email">${csrfField(csrf)}${input(t('New e-mail address'), 'type="email" name="email" required')}${reauth}<button type="submit" class="button">${h(t('Change'))}</button></form></section>
-<section class="card"><h2>${h(t('Password'))}</h2><form method="post" action="/profile/password">${csrfField(csrf)}${input(t('New password (at least {n} characters)', { n: MIN_PASSWORD }), `type="password" name="password" required minlength="${MIN_PASSWORD}" autocomplete="new-password"`)}${reauth}<button type="submit" class="button">${h(t('Change'))}</button></form></section>
+<section class="card"><h2>${h(t('Password'))}</h2><form method="post" action="/profile/password">${csrfField(csrf)}${input(t('New password (at least {n} characters)', { n: MIN_PASSWORD }), `type="password" name="password" required minlength="${MIN_PASSWORD}" autocomplete="new-password"`)}${input(t('Repeat the new password'), `type="password" name="password2" required minlength="${MIN_PASSWORD}" autocomplete="new-password"`)}${reauth}<button type="submit" class="button">${h(t('Change'))}</button></form></section>
 <section class="card"><h2>${h(t('Authenticator app and recovery codes'))}</h2><p>${h(t('Recovery codes left: {n}.', { n: recoveryLeft }))}</p>
-<p><a class="button" href="/profile/totp">${h(t('Set up a new phone'))}</a></p>
+<p><a class="button" href="/profile/totp">${h(t('Change phone'))}</a></p>
 <form method="post" action="/profile/recovery">${csrfField(csrf)}${reauth}<button type="submit" class="button">${h(t('Get new recovery codes'))}</button></form></section>
 <section class="card"><h2>${h(t('Recent events'))}</h2><table><tbody>${eventRows}</tbody></table></section>`,
   });
@@ -343,7 +343,7 @@ export function rebindPage({ view, csrf, secret, tag, account, issuer, error: pr
     `<label class="field"><span class="field-label">${h(label)}</span><input class="field-input" ${attributes}></label>`;
   return layout(view, {
     page: 'rebind',
-    title: t('New phone'),
+    title: t('Change phone'),
     heading: t('New authenticator app'),
     notice: error(problem),
     body: `<form method="post" action="/profile/totp" class="form" autocomplete="off">${csrfField(csrf)}

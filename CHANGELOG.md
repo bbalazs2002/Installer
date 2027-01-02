@@ -295,6 +295,9 @@ The first release.
 ## Modules
 
 - **`database`**: see 1.0.0 below (released with the core's modularization).
+- **`auth` 1.3.1**: profile page fixes: the buttons under *Signed-in devices* no longer show a stray
+  class name and sit apart, changing the password asks for it twice, and *Set up a new phone* is now
+  *Change phone*.
 - **`auth` 1.3.0** (`api: 2`, migration `003`; `minVersion` needs installer 1.3.0): **invitations**:
   `installer auth invite add|list|renew|revoke <client> --email ADDRESS` makes a link a maintainer
   sends by hand; a new person registers on it, a person with an account signs in and accepts.
