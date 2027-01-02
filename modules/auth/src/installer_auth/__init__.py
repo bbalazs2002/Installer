@@ -9,6 +9,8 @@ only through :class:`installer.modulecontract.Module`.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -36,6 +38,7 @@ from .config import (
     parse_auth_spec,
 )
 from .service import AuthService
+from .theme import read_theme
 
 FIREWALL_HINT = (
     "The service makes no outgoing connections of its own. As a precaution you can block them "
@@ -307,9 +310,13 @@ class AuthModule(Module):
         )
 
     def describe(self, config: Any, *, new: bool) -> list[str]:
+        look = ["Set the look of its sign-in pages from the release"] if config.theme else []
         if new:
-            return ["Register the application with the auth service (a client and its secret)"]
-        return ["Check the application's client in the auth service"]
+            return [
+                "Register the application with the auth service (a client and its secret)",
+                *look,
+            ]
+        return ["Check the application's client in the auth service", *look]
 
     def precheck(self, ctx: ModuleContext, config: AuthSpec) -> list[str]:
         service = AuthService(ctx)
@@ -355,8 +362,7 @@ class AuthModule(Module):
         secret = made.get("secret")
         if not secret:
             raise ModuleError("The auth service did not issue a client secret.")
-        if spec.branding:
-            service.admin("client", "brand-set", "--id", request.app, stdin={"meta": spec.branding})
+        brand_sha = self._apply_look(request, service, spec, None)
         request.ctx.log.redactor.register(secret)
         env = {
             spec.name("publicUrl"): state.public_url,
@@ -370,8 +376,57 @@ class AuthModule(Module):
             "appUrl": app_url,
             "redirectUri": redirect,
             "network": AUTH_NETWORK,
+            "brandSha256": brand_sha,
         }
         return Provision(record=record, env=env)
+
+    def apply_release(self, request: AppRequest) -> Provision | None:
+        """The release is installed: register the client again (its secret stays) and give it the
+        look the release carries. The release is the only source of the look: one without a
+        ``theme`` leaves the pages default. Nothing is sent when nothing changed."""
+        spec: AuthSpec = request.config
+        service = AuthService(request.ctx)
+        service.need_state()
+        record = dict(request.record or {})
+        app_url = record.get("appUrl")
+        if not isinstance(app_url, str):
+            raise ModuleError(f"The record of {request.app} has no address; reinstall it.")
+        redirect = record.get("redirectUri") or app_url + spec.callback_path
+        service.admin(
+            "client", "upsert", "--id", request.app,
+            "--display", spec.description or request.app,
+            "--redirect", redirect, "--access", spec.access,
+            "--logout-redirect", app_url + spec.logout_path,
+            "--source", f"managed:{request.app}",
+        )  # fmt: skip
+        record["brandSha256"] = self._apply_look(request, service, spec, record.get("brandSha256"))
+        return Provision(record=record)
+
+    @staticmethod
+    def _apply_look(request: AppRequest, service: AuthService, spec: AuthSpec, known: Any) -> str:
+        """Set the client's look from the release (``request.assets``) and the section; returns
+        a fingerprint of what was set. Equal to ``known``: nothing is sent."""
+        files: dict[str, str] | None = None
+        if spec.theme:
+            path = request.assets.get(spec.theme)
+            if path is None:
+                raise ModuleError(f"The release file {spec.theme} was not given to the module.")
+            files = read_theme(path)
+        meta = dict(spec.branding)
+        digest = hashlib.sha256(
+            json.dumps([meta, files], sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        if digest == known:
+            return digest
+        work: dict[str, Any] = {"meta": meta}
+        if files is not None:
+            work["files"] = files
+        service.admin("client", "brand-check", stdin=work)
+        service.admin("client", "brand-reset", "--id", request.app)
+        if files is not None or meta:
+            work["replaceFiles"] = True
+            service.admin("client", "brand-set", "--id", request.app, stdin=work)
+        return digest
 
     def compose_env(self, record: Mapping[str, Any]) -> dict[str, str]:
         network = record.get("network")

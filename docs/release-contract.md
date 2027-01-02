@@ -256,8 +256,9 @@ the installer hard-codes nothing and reads everything from the downloaded `deplo
     `/auth/callback`), `logoutPath` (the path, on the application's public address, that the
     service may redirect to after a sign-out the application started; default `/`), `access` (`all`
     for every account of the service, or `listed` for the accounts a maintainer lists),
-    `branding` (optional: `tagline` per language (`en`, `hu`), `defaultLanguage`, `homepage`; the
-    style sheet and the logo are set with `installer auth client brand`, see
+    `branding` (optional: `theme`, the name of a `.tar.gz` release file (listed in `SHA256SUMS`)
+    with the style sheet, the logo and the fonts, plus `logo` and `base`; `tagline` per language
+    (`en`, `hu`), `defaultLanguage`, `homepage`; see
     [theming](../modules/auth/docs/theming.md)), `description` (the name people see, default: the application's
     name) and `env` (optional renames of the five variables: `publicUrl`, `apiUrl`, `clientId`,
     `clientSecret`, `redirectUri`). The installer fills in `AUTH_PUBLIC_URL`, `AUTH_API_URL`,

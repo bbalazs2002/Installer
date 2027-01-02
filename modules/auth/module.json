@@ -1,9 +1,9 @@
 {
   "name": "auth",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "title": "Auth",
   "description": "The central login service: accounts with a password and an authenticator app, and a sign-in for every application that asks for it.",
-  "api": 1,
+  "api": 2,
   "entry": "installer_auth:MODULE",
   "code": "auth.pyz",
   "dependsOn": {"database": ">=1.0,<2"},
