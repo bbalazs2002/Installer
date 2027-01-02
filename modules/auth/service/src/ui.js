@@ -25,6 +25,15 @@ const STATIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'st
 const STATIC_TYPES = { 'style.css': 'text/css; charset=utf-8', 'login.js': 'text/javascript; charset=utf-8', 'setup.js': 'text/javascript; charset=utf-8' };
 const AUTHORIZE_PARAMS = ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method'];
 
+/** The address of an application: the origin of its first registered redirect address. */
+const originOf = (client) => {
+  try {
+    return new URL(client.redirect_uris?.[0] ?? '').origin;
+  } catch {
+    return '';
+  }
+};
+
 export function createUi({ auth, config }) {
   const secure = config.secureCookies;
   const sessionCookie = secure ? '__Host-auth_session' : 'auth_session';
@@ -40,7 +49,7 @@ export function createUi({ auth, config }) {
     const token = csrfCheck.token(cookies);
     const device = await auth.findDeviceSession(cookies[sessionCookie]);
     if (device) await auth.touchDeviceSession(device);
-    const here = req.method === 'GET' || /^\/(login|setup\/)/.test(req.url) ? req.url : '/';
+    const here = req.method === 'GET' || /^\/(login|setup\/|invite\/)/.test(req.url) ? req.url : '/';
     const ctx = {
       req,
       cookies,
@@ -79,7 +88,7 @@ export function createUi({ auth, config }) {
             base: brand.meta.base ?? 'default',
             logo: brand.meta.logo ?? null,
             tagline: tagline[lang] ?? tagline.en ?? '',
-            homepage: brand.meta.homepage ?? '',
+            homepage: brand.meta.homepage || originOf(brand.client),
           }
         : null,
     };
@@ -87,6 +96,13 @@ export function createUi({ auth, config }) {
 
   /** The look of the application a ``next`` address (``/authorize?client_id=...``) is for. */
   async function useBrandOfNext(ctx, next) {
+    const invite = /^\/invite\/([A-Za-z0-9_-]{20,128})(?:\?|$)/.exec(next);
+    if (invite) {
+      const found = await auth.findInvitation(invite[1]);
+      const look = found ? await auth.brandOf(found.client_id) : null;
+      if (look) useBrand(ctx, look);
+      return look;
+    }
     if (!next.startsWith('/authorize?')) return null;
     const id = new URL(next, config.publicUrl).searchParams.get('client_id') ?? '';
     const brand = await auth.brandOf(id);
@@ -190,6 +206,36 @@ export function createUi({ auth, config }) {
     return finish(ctx, redirect(target.toString()));
   }
 
+  /** Where a refusal goes: back to the application, as OAuth 2.0 says (only after ``checkAuthorize``). */
+  function deniedUrl(params) {
+    const target = new URL(params.redirect_uri);
+    target.searchParams.set('error', 'access_denied');
+    target.searchParams.set('state', params.state);
+    return target.toString();
+  }
+
+  /** The request that started this, to continue it at the sign-in page after another account is chosen. */
+  function authorizeAddress(params) {
+    return `/authorize?${new URLSearchParams(Object.entries(params)).toString()}`;
+  }
+
+  async function noAccess(ctx, client, params, message) {
+    useBrand(ctx, await auth.brandOf(client.id));
+    return page(
+      ctx,
+      pages.noAccessPage({
+        view: ctx.view,
+        csrf: ctx.csrf,
+        user: ctx.device,
+        message,
+        backHref: deniedUrl(params),
+        switchAction: '/authorize/switch',
+        hidden: params,
+      }),
+      403,
+    );
+  }
+
   async function authorizeGet(ctx, url) {
     const params = authorizeParams(Object.fromEntries(url.searchParams));
     const checked = await auth.checkAuthorize(params);
@@ -198,11 +244,11 @@ export function createUi({ auth, config }) {
     if (missing) return finish(ctx, missing);
     const { client } = checked;
     if (!(await auth.hasAccess(client, ctx.device.user_id))) {
-      return page(ctx, pages.errorPage({ view: ctx.view, message: ctx.t('You have no access to this application: {app}.', { app: client.display_name }), title: ctx.t('No access') }), 403);
+      return noAccess(ctx, client, params, ctx.t('You have no access to this application: {app}.', { app: client.display_name }));
     }
     if (await auth.hasLink(ctx.device.user_id, client.id)) return toApplication(ctx, client, params);
     useBrand(ctx, await auth.brandOf(client.id));
-    return page(ctx, pages.connectPage({ view: ctx.view, csrf: ctx.csrf, client, user: ctx.device, params }));
+    return page(ctx, pages.connectPage({ view: ctx.view, csrf: ctx.csrf, client, user: ctx.device, params, cancelHref: deniedUrl(params) }));
   }
 
   async function authorizeConfirm(ctx) {
@@ -213,10 +259,130 @@ export function createUi({ auth, config }) {
     const missing = needLogin(ctx);
     if (missing) return finish(ctx, missing);
     if (!(await auth.hasAccess(checked.client, ctx.device.user_id))) {
-      return page(ctx, pages.errorPage({ view: ctx.view, message: ctx.t('You have no access to this application.'), title: ctx.t('No access') }), 403);
+      return noAccess(ctx, checked.client, params, ctx.t('You have no access to this application: {app}.', { app: checked.client.display_name }));
     }
     await auth.link(ctx.device.user_id, checked.client.id, ctx.ip);
     return toApplication(ctx, checked.client, params);
+  }
+
+  /** *Use another account*: sign out of this device and continue the same request at the sign-in page. */
+  async function authorizeSwitch(ctx) {
+    const body = await form(ctx);
+    const params = authorizeParams(body);
+    const checked = await auth.checkAuthorize(params);
+    if (checked.error) return page(ctx, pages.errorPage({ view: ctx.view, message: ctx.t(checked.error) }), 400);
+    if (ctx.device) await auth.logoutDevice(ctx.device.id, ctx.device.user_id, ctx.ip);
+    return finish(ctx, clearSession(redirect(`/login?next=${encodeURIComponent(authorizeAddress(params))}`)));
+  }
+
+  // ------------------------------------------------------------------------------ invitations
+
+  const invitationGone = (ctx) =>
+    invalidLink(ctx, ctx.t('The invitation has expired or was already used. Ask the maintainer for a new one.'), 404);
+
+  /** The invitation of ``token`` (if it can still be accepted), the page wearing its application's look. */
+  async function inviteOf(ctx, token) {
+    const invitation = await auth.findInvitation(token);
+    if (invitation) useBrand(ctx, await auth.brandOf(invitation.client_id));
+    return invitation;
+  }
+
+  const appNameOf = (ctx, invitation) => ctx.view.brand?.name ?? invitation.client_id;
+
+  /** Opening the link changes nothing. Who the address belongs to decides the page. */
+  async function inviteGet(ctx, token) {
+    const invitation = await inviteOf(ctx, token);
+    if (!invitation) return invitationGone(ctx);
+    const app = appNameOf(ctx, invitation);
+    if (invitation.user) {
+      if (!ctx.device) return finish(ctx, redirect(`/login?next=${encodeURIComponent(`/invite/${token}`)}`));
+      if (ctx.device.user_id !== invitation.user.id) {
+        return page(
+          ctx,
+          pages.noAccessPage({
+            view: ctx.view,
+            csrf: ctx.csrf,
+            user: ctx.device,
+            heading: ctx.t('This invitation is for another account'),
+            message: ctx.t('The invitation to {app} was made for another e-mail address.', { app }),
+            switchAction: `/invite/${token}/switch`,
+          }),
+          403,
+        );
+      }
+      return page(ctx, pages.inviteAcceptPage({ view: ctx.view, csrf: ctx.csrf, token, user: ctx.device, app }));
+    }
+    const secret = auth.newSetupSecret();
+    return page(ctx, inviteForm(ctx, token, invitation, secret, auth.setupTag(token, secret), {}));
+  }
+
+  function inviteForm(ctx, token, invitation, secret, tag, { error: problem = '', name = null } = {}) {
+    return pages.setupPage({
+      view: ctx.view,
+      csrf: ctx.csrf,
+      token,
+      setup: { reset_password: true, reset_totp: true, email: invitation.email, name: invitation.name ?? '' },
+      secret,
+      tag,
+      issuer: config.issuer,
+      error: problem,
+      invite: { app: appNameOf(ctx, invitation), name: name ?? invitation.name ?? '' },
+    });
+  }
+
+  async function inviteCheck(ctx, token) {
+    const body = await readBody(ctx.req);
+    csrfCheck.verify(ctx.req, ctx.cookies, body._csrf);
+    await inviteOf(ctx, token);
+    try {
+      await auth.checkInvitationSetup(token, body, body.step === 'password' ? 'password' : 'all');
+      return json({ ok: true });
+    } catch (error) {
+      if (!(error instanceof AuthError)) throw error;
+      return json({ ok: false, error: ctx.t(error.message), field: error.code });
+    }
+  }
+
+  /** A new person accepts: the account, the access and the link are made, the device is signed in. */
+  async function invitePost(ctx, token) {
+    const body = await form(ctx);
+    const invitation = await inviteOf(ctx, token);
+    if (!invitation || invitation.user) return invitationGone(ctx);
+    try {
+      const done = await auth.acceptInvitationAsNew(token, body, { ip: ctx.ip, userAgent: ctx.req.headers['user-agent'] });
+      useBrand(ctx, await auth.brandOf(done.client.id));
+      const reply = html(pages.recoveryCodesPage({ view: ctx.view, codes: done.recoveryCodes, email: done.email, next: ctx.view.brand?.homepage || originOf(done.client) || '/profile' }));
+      return finish(ctx, setSession(reply, done.token));
+    } catch (error) {
+      if (!(error instanceof AuthError)) throw error;
+      if (!(await auth.findInvitation(token)) || error.code === 'expired') return invitationGone(ctx);
+      // The secret the person scanned stays: a new one would invalidate the QR code on the phone.
+      return page(ctx, inviteForm(ctx, token, invitation, body.secret ?? '', body.tag ?? '', { error: ctx.t(error.message), name: body.name }), 400);
+    }
+  }
+
+  async function inviteAccept(ctx, token) {
+    const body = await form(ctx);
+    void body;
+    const invitation = await inviteOf(ctx, token);
+    if (!invitation) return invitationGone(ctx);
+    const missing = needLogin(ctx);
+    if (missing) return finish(ctx, missing);
+    try {
+      const done = await auth.acceptInvitation(token, ctx.device.user_id, ctx.ip);
+      useBrand(ctx, await auth.brandOf(done.client.id));
+      return finish(ctx, redirect(ctx.view.brand?.homepage || originOf(done.client) || '/profile'));
+    } catch (error) {
+      if (!(error instanceof AuthError)) throw error;
+      return invitationGone(ctx);
+    }
+  }
+
+  /** *Use another account* on an invitation: sign out of the device, open the link again. */
+  async function inviteSwitch(ctx, token) {
+    await form(ctx);
+    if (ctx.device) await auth.logoutDevice(ctx.device.id, ctx.device.user_id, ctx.ip);
+    return finish(ctx, clearSession(redirect(`/invite/${token}`)));
   }
 
   // -------------------------------------------------------------------------------- setup
@@ -302,6 +468,11 @@ export function createUi({ auth, config }) {
   async function profileView(ctx, extra = {}, status = 200) {
     const data = await auth.profile(ctx.device.user_id, ctx.device.id);
     const message = { ...extra };
+    // ``/profile?client_id=<client>``: a way back to that application.
+    const id = new URL(ctx.req.url, config.publicUrl).searchParams.get('client_id');
+    const look = id ? await auth.brandOf(id) : null;
+    const address = look ? look.meta.homepage || originOf(look.client) : '';
+    if (address) message.back = { name: look.client.display_name, href: address };
     if (message.notice) message.notice = ctx.t(message.notice);
     return page(ctx, pages.profilePage({ view: ctx.view, csrf: ctx.csrf, data, ...message }), status);
   }
@@ -423,7 +594,7 @@ export function createUi({ auth, config }) {
             'Content-Type': file.content_type,
             'Cache-Control': current ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
             // A file of an application is opened nowhere as a page: no script, no frame, nothing.
-            'Content-Security-Policy': "default-src 'none'; sandbox",
+            'Content-Security-Policy': file.content_type === 'image/svg+xml' ? "default-src 'none'; style-src 'unsafe-inline'; sandbox" : "default-src 'none'; sandbox",
           });
         }
       }
@@ -458,6 +629,16 @@ export function createUi({ auth, config }) {
     if (route === 'GET /logout') return logoutFromApplication(ctx, url);
     if (route === 'GET /authorize') return authorizeGet(ctx, url);
     if (route === 'POST /authorize/confirm') return authorizeConfirm(ctx);
+    if (route === 'POST /authorize/switch') return authorizeSwitch(ctx);
+    const invite = /^\/invite\/([A-Za-z0-9_-]{20,128})(\/(?:check|accept|switch))?$/.exec(url.pathname);
+    if (invite) {
+      const [, token, action] = invite;
+      if (req.method === 'GET' && !action) return inviteGet(ctx, token);
+      if (req.method === 'POST' && !action) return invitePost(ctx, token);
+      if (req.method === 'POST' && action === '/check') return inviteCheck(ctx, token);
+      if (req.method === 'POST' && action === '/accept') return inviteAccept(ctx, token);
+      if (req.method === 'POST' && action === '/switch') return inviteSwitch(ctx, token);
+    }
     const setup = /^\/setup\/([A-Za-z0-9_-]{20,128})$/.exec(url.pathname);
     const setupCheckRoute = /^\/setup\/([A-Za-z0-9_-]{20,128})\/check$/.exec(url.pathname);
     if (setupCheckRoute && req.method === 'POST') return setupCheck(ctx, setupCheckRoute[1]);

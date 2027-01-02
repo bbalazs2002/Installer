@@ -40,4 +40,4 @@ export function loadConfig(env = process.env) {
   };
 }
 
-export const VERSION = '1.2.1';
+export const VERSION = '1.3.0';

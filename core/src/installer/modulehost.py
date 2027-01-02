@@ -8,6 +8,7 @@ from typing import Any
 
 from .modulecontract import AppRequest, DependencyHandle, Module, ModuleContext, ModuleError
 from .moduleregistry import ModuleRegistry
+from .versions import Version
 
 
 class ModuleHost:
@@ -21,6 +22,11 @@ class ModuleHost:
 
     def installed(self, name: str) -> bool:
         return self.registry.is_installed(name)
+
+    def installed_version(self, name: str) -> Version | None:
+        """The installed version of ``name`` (``None``: not installed, or not known)."""
+        found = self.registry.installed_module(name)
+        return found.version if found is not None else None
 
     def module(self, name: str) -> Module:
         return self.registry.get(name)

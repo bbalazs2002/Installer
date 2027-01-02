@@ -27,6 +27,13 @@ export function createApi({ auth }) {
         }
       case '/api/v1/session/check':
         return json(await auth.checkSession(client, body.sid));
+      case '/api/v1/users/check':
+        try {
+          return json(await auth.checkUsers(client, body.ids));
+        } catch (error) {
+          if (error instanceof AuthError) return json({ error: 'invalid_request' }, 400);
+          throw error;
+        }
       case '/api/v1/session/end':
         await auth.endSession(client, body.sid);
         return json({ ok: true });

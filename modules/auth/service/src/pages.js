@@ -133,11 +133,27 @@ function authenticatorBlock({ view, secret, account, issuer, prefix }) {
  * has added a profile to the phone when the password turns out to be unacceptable. Without the
  * script both parts are on the page and one post carries everything.
  */
-export function setupPage({ view, csrf, token, setup, secret, tag, issuer, error: problem = '' }) {
+export function setupPage({
+  view,
+  csrf,
+  token,
+  setup,
+  secret,
+  tag,
+  issuer,
+  error: problem = '',
+  invite = null,
+}) {
   const { t } = view;
   const both = setup.reset_password && setup.reset_totp;
+  // An invitation (invite = { name }) asks the new person's name as well and checks at its own address.
+  const checkUrl = invite ? `/invite/${token}/check` : `/setup/${token}/check`;
+  const nameField = invite
+    ? field('name', 'setup-name', t('Your name'), `type="text" name="name" value="${h(invite.name)}" required maxlength="100" autocomplete="name"`)
+    : '';
   const password = setup.reset_password
     ? `<section id="setup-step-password" class="card step step-password">
+  ${nameField}
   ${field('password', 'setup-password', t('New password (at least {n} characters)', { n: MIN_PASSWORD }), `type="password" name="password" required minlength="${MIN_PASSWORD}" autocomplete="new-password"`)}
   ${field('password2', 'setup-password2', t('Repeat the password'), `type="password" name="password2" required minlength="${MIN_PASSWORD}" autocomplete="new-password"`)}
   <p id="setup-check-error" class="form-error" role="alert" hidden></p>
@@ -153,20 +169,30 @@ export function setupPage({ view, csrf, token, setup, secret, tag, issuer, error
   <div class="button-row">${both ? `<button type="button" id="setup-back" class="button js-only">${h(t('Back'))}</button>` : '<span></span>'}<button type="submit" id="setup-submit" class="button button-primary">${h(t('Save'))}</button></div>
 </section>`
     : '';
+  const texts = invite
+    ? {
+        page: 'invite',
+        title: t('You are invited to {app}', { app: invite.app }),
+        heading: t('You are invited to {app}', { app: invite.app }),
+        lead: t('Create your account ({email}).', { email: setup.email }),
+      }
+    : {
+        page: 'setup',
+        title: t('Set up your account'),
+        heading: t('Welcome, {name}!', { name: setup.name }),
+        lead: t('Set up how you sign in ({email}).', { email: setup.email }),
+      };
   return layout(view, {
-    page: 'setup',
-    title: t('Set up your account'),
-    heading: t('Welcome, {name}!', { name: setup.name }),
-    lead: t('Set up how you sign in ({email}).', { email: setup.email }),
+    ...texts,
     notice: error(problem),
-    body: `<form method="post" id="setup-form" class="form" data-check="/setup/${h(token)}/check" data-step="${both ? 'two' : 'one'}" data-msg-connection="${h(t('The connection was lost, try again.'))}" autocomplete="off">${csrfField(csrf)}${password}${totp}</form>
+    body: `<form method="post" id="setup-form" class="form" data-check="${h(checkUrl)}" data-step="${both ? 'two' : 'one'}" data-msg-connection="${h(t('The connection was lost, try again.'))}" autocomplete="off">${csrfField(csrf)}${password}${totp}</form>
 <script src="/static/setup.js"></script>`,
   });
 }
 
-export function recoveryCodesPage({ view, codes, email }) {
+export function recoveryCodesPage({ view, codes, email, next: target = null }) {
   const { t } = view;
-  const next = view.brand?.homepage || '/login';
+  const next = target || view.brand?.homepage || '/login';
   return layout(view, {
     page: 'recovery-codes',
     title: t('Recovery codes'),
@@ -178,7 +204,7 @@ export function recoveryCodesPage({ view, codes, email }) {
   });
 }
 
-export function connectPage({ view, csrf, client, user, params }) {
+export function connectPage({ view, csrf, client, user, params, cancelHref }) {
   const { t } = view;
   const hidden = ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method']
     .map((k) => `<input type="hidden" name="${k}" value="${h(params[k])}">`)
@@ -189,7 +215,43 @@ export function connectPage({ view, csrf, client, user, params }) {
     heading: client.display_name,
     lead: t('The application gets your name ({name}) and your e-mail address ({email}) to sign you in. It never sees your password or your codes.', { name: user.name, email: user.email }),
     body: `<form method="post" action="/authorize/confirm" id="connect-form" class="form">${csrfField(csrf)}${hidden}
-<div class="button-row"><a id="connect-cancel" class="button" href="/profile">${h(t('Cancel'))}</a><button type="submit" id="connect-submit" class="button button-primary">${h(t('Connect and sign in'))}</button></div></form>`,
+<div class="button-row"><a id="connect-cancel" class="button" href="${h(cancelHref)}">${h(t('Cancel'))}</a><button type="submit" id="connect-submit" class="button button-primary">${h(t('Connect and sign in'))}</button></div></form>`,
+  });
+}
+
+/**
+ * The person is signed in but may not use the application (or may not accept the invitation).
+ * ``backHref`` sends them back to the application; ``switchAction`` (a POST with ``hidden``
+ * fields) signs out of the device and continues the same request at the sign-in page.
+ */
+export function noAccessPage({ view, csrf, user, message, backHref = '', switchAction, hidden = {}, heading = null }) {
+  const { t } = view;
+  const fields = Object.entries(hidden)
+    .map(([k, v]) => `<input type="hidden" name="${h(k)}" value="${h(v)}">`)
+    .join('');
+  const back = backHref
+    ? `<a id="noaccess-back" class="button" href="${h(backHref)}">${h(view.brand ? t('Back to {app}', { app: view.brand.name }) : t('Back'))}</a>`
+    : '<span></span>';
+  return layout(view, {
+    page: 'no-access',
+    title: heading ?? t('No access'),
+    lead: message,
+    body: `<p id="noaccess-account" class="page-account">${h(t('You are signed in as {name} ({email}).', { name: user.name, email: user.email }))}</p>
+<form method="post" action="${h(switchAction)}" id="noaccess-form" class="form">${csrfField(csrf)}${fields}
+<div class="button-row">${back}<button type="submit" id="noaccess-switch" class="button button-primary">${h(t('Use another account'))}</button></div></form>`,
+  });
+}
+
+/** An invitation for a person who already has an account, signed in with it: one button. */
+export function inviteAcceptPage({ view, csrf, token, user, app }) {
+  const { t } = view;
+  return layout(view, {
+    page: 'invite',
+    title: t('You are invited to {app}', { app }),
+    heading: t('You are invited to {app}', { app }),
+    lead: t('You are signed in as {name} ({email}). Accepting lets you use {app}.', { name: user.name, email: user.email, app }),
+    body: `<form method="post" action="/invite/${h(token)}/accept" id="invite-form" class="form">${csrfField(csrf)}
+<div class="button-row"><span></span><button type="submit" id="invite-accept" class="button button-primary">${h(t('Accept the invitation'))}</button></div></form>`,
   });
 }
 
@@ -203,6 +265,7 @@ const EVENT_NAMES = {
   totp_rebound: 'Authenticator app replaced',
   recovery_renewed: 'New recovery codes issued',
   setup_done: 'Account set up',
+  invite_accepted: 'Invitation accepted',
   reset_done: 'Account set up again',
   logout: 'Signed out',
   logout_others: 'Signed out of the other devices',
@@ -228,7 +291,7 @@ function agent(text, t) {
   return h(`${browser}${os ? `, ${os}` : ''}`);
 }
 
-export function profilePage({ view, csrf, data, notice: note = '', error: problem = '' }) {
+export function profilePage({ view, csrf, data, notice: note = '', error: problem = '', back = null }) {
   const { t } = view;
   const { user, devices, apps, events, recoveryLeft, currentDeviceId } = data;
   const post = (action, label, extra = '', cls = '') =>
@@ -261,7 +324,7 @@ export function profilePage({ view, csrf, data, notice: note = '', error: proble
     lead: `${user.email}${user.is_admin ? ` · ${t('administrator')}` : ''}`,
     notice: problem ? error(problem) : note ? { kind: 'ok', text: note } : null,
     wide: true,
-    body: `<section class="card"><h2>${h(t('Connected applications'))}</h2><table><thead><tr><th>${h(t('Application'))}</th><th>${h(t('Last used'))}</th><th></th></tr></thead><tbody>${appRows}</tbody></table></section>
+    body: `${back ? `<p id="profile-back" class="profile-back"><a class="button" href="${h(back.href)}">${h(t('Back to {app}', { app: back.name }))}</a></p>` : ''}<section class="card"><h2>${h(t('Connected applications'))}</h2><table><thead><tr><th>${h(t('Application'))}</th><th>${h(t('Last used'))}</th><th></th></tr></thead><tbody>${appRows}</tbody></table></section>
 <section class="card"><h2>${h(t('Signed-in devices'))}</h2><table><thead><tr><th>${h(t('Device'))}</th><th>${h(t('Last activity'))}</th><th>${h(t('Applications'))}</th></tr></thead><tbody>${deviceRows}</tbody></table>
 ${post('/profile/logout-others', t('Sign out of the other devices'))} ${post('/profile/logout-everywhere', t('Sign out everywhere'))} ${post('/logout', t('Sign out'), 'button-primary')}</section>
 <section class="card"><h2>${h(t('Name'))}</h2><form method="post" action="/profile/name">${csrfField(csrf)}${input(t('Name'), `type="text" name="name" value="${h(user.name)}" required maxlength="100"`)}<button type="submit" class="button">${h(t('Save'))}</button></form></section>

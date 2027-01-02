@@ -71,6 +71,23 @@ def register(subparsers: Any) -> None:
     reset.add_argument("--totp", action="store_true", help="only the authenticator")
     reset.add_argument("--app", metavar="CLIENT", help="the application whose look the page wears")
 
+    invite = subparsers.add_parser(
+        "invite", help="links that let a person into an application"
+    ).add_subparsers(dest="action", required=True, metavar="ACTION")
+    iadd = invite.add_parser("add", help="a link for a new or an existing person")
+    iadd.add_argument("client", help="the application")
+    iadd.add_argument("--email", required=True)
+    iadd.add_argument("--name", help="the name offered on the page (a new person may change it)")
+    irenew = invite.add_parser("renew", help="a new link; the old one stops working")
+    irenew.add_argument("client")
+    irenew.add_argument("--email", required=True)
+    irenew.add_argument("--name")
+    irevoke = invite.add_parser("revoke", help="end a link that was not used yet")
+    irevoke.add_argument("client")
+    irevoke.add_argument("--email", required=True)
+    ilist = invite.add_parser("list", help="the invitations (of one application)")
+    ilist.add_argument("client", nargs="?")
+
     access = subparsers.add_parser(
         "access", help="who may use a client with access 'listed'"
     ).add_subparsers(dest="action", required=True, metavar="ACTION")
@@ -206,6 +223,8 @@ def run(ctx: ModuleContext, args: argparse.Namespace) -> int:
         _rotate_key(service)
     elif command == "user":
         _user(service, action, args)
+    elif command == "invite":
+        _invite(service, action, args)
     elif command == "access":
         service.admin("access", action, "--client", args.client, "--email", args.email)
         print(f"Done: access {action}.")
@@ -238,6 +257,32 @@ def _status(ctx: ModuleContext, service: AuthService, args: argparse.Namespace) 
     return 0
 
 
+def _invite(service: AuthService, action: str, args: argparse.Namespace) -> None:
+    if action == "list":
+        rows = service.admin("invite", "list", *(["--client", args.client] if args.client else []))
+        for r in rows["invitations"]:
+            print(f"{r['client']}  {r['email']}  {r['status']}  until {r['expiresAt']}")
+        return
+    extra = ["--client", args.client, "--email", args.email]
+    if action == "revoke":
+        service.admin("invite", "revoke", *extra)
+        print("Done: the invitation was revoked.")
+        return
+    if getattr(args, "name", None):
+        extra += ["--name", args.name]
+    made = service.admin("invite", action, *extra)
+    print(invite_text(made, args.email, args.client))
+
+
+def invite_text(made: dict[str, Any], email: str, client: str) -> str:
+    if made.get("already"):
+        return f"{email} can already use {client}: no link was made."
+    return (
+        f"Send this link to {email}. Nothing happens until they accept it:\n{made['link']}\n"
+        f"It works once and expires at {made['expiresAt']}."
+    )
+
+
 def _user(service: AuthService, action: str, args: argparse.Namespace) -> None:
     if action == "add":
         made = service.admin(
@@ -254,6 +299,10 @@ def _user(service: AuthService, action: str, args: argparse.Namespace) -> None:
             made,
             f"The account {made['user']['email']} was created. The person sets up the password and the authenticator here:",
         )
+        if args.app and made.get("access") == "granted":
+            print(f"{made['user']['email']} may use {args.app}.")
+        elif args.app and made.get("access") is None:
+            print(f"Nothing was granted for {args.app}.")
     elif action == "list":
         for u in service.admin("user", "list")["users"]:
             flags = [

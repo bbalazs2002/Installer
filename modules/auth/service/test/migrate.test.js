@@ -34,7 +34,7 @@ test('a database of the first release is brought forward without losing anything
       [user.rows[0].id],
     );
 
-    assert.deepEqual(await migrate(pool), ['002_brand.sql']);
+    assert.deepEqual(await migrate(pool), ['002_brand.sql', '003_invitations.sql']);
     const client = (await pool.query("SELECT * FROM clients WHERE id = 'old'")).rows[0];
     assert.equal(client.display_name, 'Old');
     assert.deepEqual(client.brand, {});
