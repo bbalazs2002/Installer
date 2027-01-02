@@ -69,6 +69,8 @@ class ReleaseSpec:
     image: bytes = b"fake-image-bytes" * 1000
     # more image assets of a schemaVersion 2 release: asset name -> contents
     extra_images: dict[str, bytes] = field(default_factory=dict)
+    # other release files (for instance the ones a module asks for): name -> contents
+    extra_files: dict[str, bytes] = field(default_factory=dict)
     prerelease: bool = False
 
     def files(self) -> dict[str, bytes]:
@@ -79,6 +81,7 @@ class ReleaseSpec:
             "migrations.txt": ("\n".join(self.migrations) + "\n").encode(),
         }
         files.update(self.extra_images)
+        files.update(self.extra_files)
         files["SHA256SUMS"] = "".join(
             f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in files.items()
         ).encode()

@@ -30,7 +30,10 @@ from .validators import MODULE_NAME_RE
 from .vault import Vault
 from .versions import Version, VersionError
 
-MODULE_API = 1
+MODULE_API = 2
+# Versions of the contract this installer can talk to. API 2 added ``AppRequest.assets`` and the
+# :meth:`Module.apply_release` hook; a module of API 1 simply never uses them.
+SUPPORTED_APIS = (1, 2)
 DESCRIPTOR_NAME = "module.json"
 
 # Commands of the core (and words the command line reserves): a module may not use them as its
@@ -204,9 +207,10 @@ class ModuleDescriptor:
             raise ModuleError(f"Cannot read {path}: {exc}") from exc
 
     def check_api(self) -> None:
-        if self.api != MODULE_API:
-            direction = "newer" if self.api > MODULE_API else "older"
-            fix = "Update the installer first." if self.api > MODULE_API else "Update the module."
+        if self.api not in SUPPORTED_APIS:
+            newer = self.api > MODULE_API
+            direction = "newer" if newer else "older"
+            fix = "Update the installer first." if newer else "Update the module."
             raise ModuleError(
                 f"The module {self.name} {self.version} was written for a {direction} module API "
                 f"({self.api}) than this installer supports ({MODULE_API}). {fix}"
@@ -275,7 +279,9 @@ class ModuleConfig(Protocol):
         """True when the module holds data the app's migrations act on (the database)."""
         ...
 
-    # Optional (read with ``getattr``, default: none): ``editable_env_names``, the variables of
+    # Optional (read with ``getattr``, default: none): ``asset_names``, the plain names of the
+    # release files of the application the module needs (see :class:`AppRequest`).
+    # ``editable_env_names``, the variables of
     # ``env_names`` that a person may change with ``installer env set``. Changing one calls the
     # module's :meth:`Module.reconfigure`.
 
@@ -288,6 +294,10 @@ class AppRequest:
     app: str
     config: Any  # the object returned by ``Module.parse_config`` (a ``ModuleConfig``)
     record: Mapping[str, Any] | None  # what ``provision`` stored for this app (JSON data)
+    # The release files the module named in ``asset_names``: name -> path, already downloaded and
+    # checked. Only :meth:`Module.provision` and :meth:`Module.apply_release` get them, and the
+    # paths are valid only during the call (read the content, do not keep the path).
+    assets: Mapping[str, Path] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -430,6 +440,18 @@ class Module:
         be idempotent: take over what it created before instead of failing.
         """
         raise ModuleError("This module does not provision applications.")
+
+    def apply_release(self, request: AppRequest) -> Provision | None:
+        """The application's release is installed again (an update, a reinstall, a rollback):
+        apply what the release carries for the module (``request.assets``).
+
+        Called for modules that already hold a record of the application; the first use still
+        goes through :meth:`provision`. It may run more than once for a release, so it must be
+        idempotent. Raising :class:`ModuleError` stops an update before the new release is
+        activated. ``None`` leaves the record as it is; a :class:`Provision` replaces it (and
+        adds its ``env`` to ``.env.production``).
+        """
+        return None
 
     def reconfigure(self, request: AppRequest, changes: Mapping[str, str]) -> Provision | None:
         """A person changes one of the module's variables of the application (``installer env

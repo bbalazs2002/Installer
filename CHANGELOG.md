@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Core 1.2.0: release files for modules.** A module can name release files of an application
+  that it needs (`asset_names` in its parsed `modules.<name>` section); the core downloads and
+  verifies them after the plan is confirmed, keeps them in `releases/<version>/modules/<module>/`
+  and hands them to the module in `AppRequest.assets`. New hook `Module.apply_release(request)`:
+  runs for the modules an application already uses on every update, reinstall and rollback (an
+  error stops the update or rollback before anything is switched). `MODULE_API` is now 2; the
+  core still accepts modules written for 1 (`SUPPORTED_APIS = (1, 2)`), a module of API 2 is
+  refused by an older core with "update the installer first". Limits: 8 files per module,
+  32 MiB each.
 - **`auth` 1.1.0**: an application can give its sign-in and registration pages a look of its
   own (`installer auth client brand`: a style sheet, a logo, fonts; a tagline and a default
   language per application). The pages have documented ids and classes

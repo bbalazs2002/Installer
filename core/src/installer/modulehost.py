@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 from .modulecontract import AppRequest, DependencyHandle, Module, ModuleContext, ModuleError
@@ -28,9 +29,14 @@ class ModuleHost:
         return self.context_factory(name)
 
     def request(
-        self, name: str, app: str, config: Any, record: Mapping[str, Any] | None
+        self,
+        name: str,
+        app: str,
+        config: Any,
+        record: Mapping[str, Any] | None,
+        assets: Mapping[str, Path] | None = None,
     ) -> AppRequest:
-        return AppRequest(self.context(name), app, config, record)
+        return AppRequest(self.context(name), app, config, record, assets or {})
 
     def dependency(self, requester: str, name: str) -> DependencyHandle:
         """``name`` as a dependency of the installed module ``requester``.

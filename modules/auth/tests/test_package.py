@@ -5,7 +5,7 @@ import re
 import unittest
 from pathlib import Path
 
-from installer.modulecontract import MODULE_API, ModuleDescriptor
+from installer.modulecontract import SUPPORTED_APIS, ModuleDescriptor
 
 MODULE = Path(__file__).resolve().parent.parent
 SERVICE = MODULE / "service"
@@ -18,7 +18,7 @@ class PackageTests(unittest.TestCase):
     def test_the_descriptor(self) -> None:
         d = self.descriptor()
         self.assertEqual(d.name, "auth")
-        self.assertEqual(d.api, MODULE_API)
+        self.assertIn(d.api, SUPPORTED_APIS)
         self.assertEqual([str(x) for x in d.depends_on], ["database >=1.0.0,<2.0.0"])
         self.assertEqual(d.files, ("auth-image.tar.gz",))
         self.assertTrue((MODULE / "src" / "installer_auth" / "__init__.py").is_file())

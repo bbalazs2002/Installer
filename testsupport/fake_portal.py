@@ -39,12 +39,19 @@ class FakePortalConfig:
     def has_app_data(self) -> bool:
         return False
 
+    @property
+    def asset_names(self) -> tuple[str, ...]:
+        return tuple(self.section.get("files", ()))
+
 
 class FakePortalModule(Module):
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.not_ready: str | None = None  # the reason ``ready`` gives
         self.precheck_problems: list[str] = []
+        self.apply_error: str | None = None  # ``apply_release`` raises this
+        # What each ``provision`` / ``apply_release`` received: (hook, {file name: contents}).
+        self.received: list[tuple[str, dict[str, bytes]]] = []
 
     def parse_config(self, raw: Mapping[str, Any], app: str) -> FakePortalConfig:
         return FakePortalConfig(raw)
@@ -56,8 +63,20 @@ class FakePortalModule(Module):
         self.calls.append("precheck")
         return list(self.precheck_problems)
 
+    @staticmethod
+    def _contents(request: AppRequest) -> dict[str, bytes]:
+        return {name: path.read_bytes() for name, path in request.assets.items()}
+
+    def apply_release(self, request: AppRequest) -> Provision | None:
+        self.calls.append(f"apply_release:{request.app}")
+        self.received.append(("apply_release", self._contents(request)))
+        if self.apply_error is not None:
+            raise ModuleError(self.apply_error)
+        return None
+
     def provision(self, request: AppRequest) -> Provision:
         self.calls.append(f"provision:{request.app}")
+        self.received.append(("provision", self._contents(request)))
         return Provision(
             record={"client": request.app, "url": "https://app.example"},
             env={"PORTAL_URL": "https://app.example", "PORTAL_SECRET": "s3cret"},

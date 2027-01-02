@@ -11,6 +11,7 @@ from pathlib import Path
 
 from installer.modulecontract import (
     MODULE_API,
+    SUPPORTED_APIS,
     Dependency,
     ModuleDescriptor,
     ModuleError,
@@ -123,9 +124,20 @@ class DescriptorTests(unittest.TestCase):
         newer = descriptor(api=MODULE_API + 1)
         with self.assertRaisesRegex(ModuleError, "Update the installer"):
             newer.check_api()
-        older = descriptor(api=MODULE_API - 1)
+        older = descriptor(api=0)
         with self.assertRaisesRegex(ModuleError, "Update the module"):
             older.check_api()
+
+    def test_both_supported_apis_are_accepted(self) -> None:
+        for api in SUPPORTED_APIS:
+            descriptor(api=api).check_api()
+        self.assertEqual(SUPPORTED_APIS, (1, 2))
+        self.assertEqual(MODULE_API, 2)
+
+    def test_the_default_apply_release_does_nothing(self) -> None:
+        from installer.modulecontract import Module
+
+        self.assertIsNone(Module().apply_release(None))  # type: ignore[arg-type]
 
 
 class InstallOrderTests(unittest.TestCase):

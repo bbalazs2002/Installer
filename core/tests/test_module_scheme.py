@@ -7,13 +7,15 @@ from __future__ import annotations
 
 import sys
 import unittest
+from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from testsupport.fake_module import add_module
 from testsupport.fake_portal import FakePortalModule
 
 from installer.envfile import read_env
-from installer.installer import Installer, InstallFailed
+from installer.installer import Installer, InstallFailed, ReleaseError
 from installer.manifest import load_manifest
 from installer.modulecontract import ModuleError
 from installer.plan import PlanRequest, build_plan
@@ -332,3 +334,150 @@ class ReconfigureTests(ModuleSchemeCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReleaseFilesTests(ModuleSchemeCase):
+    """Release files a module asks for (``asset_names``) and the ``apply_release`` hook."""
+
+    def publish_files(
+        self,
+        version: str,
+        files: dict[str, bytes],
+        *,
+        ask: list[str] | None = None,
+        omit: tuple[str, ...] = (),
+        tamper: str | None = None,
+    ) -> Any:
+        from testsupport.fake_release import ReleaseSpec
+
+        spec = ReleaseSpec(version, migrations=("m1",), extra_files=files)
+        spec.manifest.pop("database")
+        spec.manifest.pop("image")
+        spec.manifest["images"] = [{"name": "investment", "asset": "image.tar.gz"}]
+        spec.manifest["schemaVersion"] = 3
+        spec.manifest["modules"] = {
+            "portal": {"required": True, "files": list(files) if ask is None else ask}
+        }
+        release = self.github.add(spec, omit=omit, tamper=tamper)
+        self.docker.archive_images = [f"investment:{version}"]
+        return release
+
+    def install_files(self, version: str, files: dict[str, bytes], **kwargs: Any) -> Any:
+        release = self.publish_files(version, files, **kwargs)
+        self.app_follows_compose()
+        return self.installer.install(self.make_job(release))
+
+    def stored(self, version: str, name: str) -> Path:
+        return self.target / "releases" / version / "modules" / "portal" / name
+
+    def test_a_new_installation_gives_the_files_to_provision_and_keeps_them(self) -> None:
+        self.install_files("0.1.0", {"theme.css": b"body{}"})
+        self.assertEqual(self.portal.received, [("provision", {"theme.css": b"body{}"})])
+        self.assertEqual(self.stored("0.1.0", "theme.css").read_bytes(), b"body{}")
+
+    def test_an_update_applies_the_new_files_after_the_backup(self) -> None:
+        self.install_files("0.1.0", {"theme.css": b"one"})
+        self.portal.received.clear()
+        self.install_files("0.2.0", {"theme.css": b"two"})
+        self.assertEqual(self.portal.received, [("apply_release", {"theme.css": b"two"})])
+        self.assertEqual(self.portal.calls.count("provision:investment"), 1)
+        self.assertEqual(self.stored("0.2.0", "theme.css").read_bytes(), b"two")
+        self.assertEqual(self.stored("0.1.0", "theme.css").read_bytes(), b"one")
+
+    def test_a_module_that_asks_for_nothing_still_gets_the_hook_without_files(self) -> None:
+        self.install_files("0.1.0", {})
+        self.install_files("0.2.0", {})
+        self.assertEqual(self.portal.received[-1], ("apply_release", {}))
+        self.assertFalse((self.target / "releases" / "0.2.0" / "modules").exists())
+
+    def test_a_missing_file_stops_before_anything_changes(self) -> None:
+        self.install_files("0.1.0", {"theme.css": b"one"})
+        release = self.publish_files("0.2.0", {"theme.css": b"two"}, omit=("theme.css",))
+        with self.assertRaises(ReleaseError) as caught:
+            self.installer.install(self.make_job(release))
+        self.assertIn("theme.css", str(caught.exception))
+        info = load_install_info(self.target)
+        assert info is not None
+        self.assertEqual(info.version, "0.1.0")
+        self.assertNotIn("apply_release:investment", self.portal.calls)
+
+    def test_a_file_that_does_not_match_its_sum_is_refused(self) -> None:
+        self.install_files("0.1.0", {"theme.css": b"one"})
+        release = self.publish_files("0.2.0", {"theme.css": b"two"}, tamper="theme.css")
+        with self.assertRaises(ReleaseError):
+            self.installer.install(self.make_job(release))
+        self.assertNotIn("apply_release:investment", self.portal.calls)
+
+    def refused(self, files: dict[str, bytes], **kwargs: Any) -> str:
+        """Try to install a release whose module asks for ``files``; the refusal's text.
+
+        The job is planned before the attempt, because a refused attempt leaves the target's
+        folders behind and the next plan would see them.
+        """
+        job = self.make_job(self.publish_files("0.1.0", files, **kwargs))
+        with self.assertRaises(ReleaseError) as caught:
+            self.installer.install(job)
+        return str(caught.exception)
+
+    def test_names_the_module_may_not_ask_for_are_refused(self) -> None:
+        for bad in ("deploy.json", "image.tar.gz", "SHA256SUMS", "../x", "a/b"):
+            with self.subTest(name=bad):
+                self.assertIn("not a file it may use", self.refused({}, ask=[bad]))
+                self.setUp()
+
+    def test_too_many_files_are_refused(self) -> None:
+        many = {f"f{i}.css": b"x" for i in range(9)}
+        self.assertIn("more than 8", self.refused(many))
+
+    def test_too_large_a_file_is_refused(self) -> None:
+        with mock.patch("installer.installer.MODULE_ASSET_MAX_BYTES", 50):
+            self.assertIn("too large", self.refused({"big.css": b"x" * 100}))
+
+    def test_an_error_of_the_hook_stops_the_update_before_it_is_activated(self) -> None:
+        self.install_files("0.1.0", {"theme.css": b"one"})
+        self.portal.apply_error = "The portal refused the look."
+        release = self.publish_files("0.2.0", {"theme.css": b"two"})
+        with self.assertRaises(ModuleError):
+            self.installer.install(self.make_job(release))
+        info = load_install_info(self.target)
+        assert info is not None
+        self.assertEqual(info.version, "0.1.0")
+        self.assertFalse((self.target / "releases" / "0.2.0").exists())
+
+    def test_a_failed_update_gives_the_modules_the_previous_files_again(self) -> None:
+        self.install_files("0.1.0", {"theme.css": b"one"})
+        self.portal.received.clear()
+        release = self.publish_files("0.2.0", {"theme.css": b"two"})
+        self.healthy_version = None
+
+        def on_up(project: str, compose: Path, env: Path) -> None:
+            version = read_env(env)["APP_VERSION"]
+            self.healthy_version = version if version == "0.1.0" else None
+
+        self.docker.on_up = on_up
+        self.ui.push("rollback")
+        with self.assertRaises(InstallFailed):
+            self.installer.install(self.make_job(release))
+        self.assertEqual(
+            self.portal.received,
+            [("apply_release", {"theme.css": b"two"}), ("apply_release", {"theme.css": b"one"})],
+        )
+
+    def test_a_rollback_gives_the_modules_that_releases_files(self) -> None:
+        self.install_files("0.1.0", {"theme.css": b"one"})
+        self.install_files("0.2.0", {"theme.css": b"two"})
+        self.portal.received.clear()
+        self.ui.push("DOWNGRADE")
+        self.installer.rollback_to(self.target, "0.1.0")
+        self.assertEqual(self.portal.received, [("apply_release", {"theme.css": b"one"})])
+
+    def test_an_error_of_the_hook_stops_a_rollback(self) -> None:
+        self.install_files("0.1.0", {"theme.css": b"one"})
+        self.install_files("0.2.0", {"theme.css": b"two"})
+        self.portal.apply_error = "no"
+        self.ui.push("DOWNGRADE")
+        with self.assertRaises(ModuleError):
+            self.installer.rollback_to(self.target, "0.1.0")
+        info = load_install_info(self.target)
+        assert info is not None
+        self.assertEqual(info.version, "0.2.0")
