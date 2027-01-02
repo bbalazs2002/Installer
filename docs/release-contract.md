@@ -24,6 +24,8 @@ that GitHub adds automatically are never downloaded by the installer.
 - Versions are compared by SemVer 2.0 rules (a pre-release is lower than its final release,
   build metadata is ignored).
 - `SHA256SUMS` protects against *corruption*; authenticity comes from the GitHub account.
+- A module may ask for more release files (for example `auth-theme.tar.gz`); they are listed in
+  `SHA256SUMS` as well (see section 6).
 
 ## 2. Rules for the compose file
 
@@ -250,22 +252,13 @@ the installer hard-codes nothing and reads everything from the downloaded `deplo
     `schemaVersion` 1 and 2 (already installed ones included) keep working: the key is read as
     `modules.database`. In a `schemaVersion: 3` release the top-level key is an error, and a
     `modules` section needs `schemaVersion: 3`.
-  The section of the **`auth`** module (the central sign-in, see
-  [the auth module](../modules/auth/docs/client-contract.md)):
-  - `required: true`, `callbackPath` (where the application receives the sign-in, a path such as
-    `/auth/callback`), `logoutPath` (the path, on the application's public address, that the
-    service may redirect to after a sign-out the application started; default `/`), `access` (`all`
-    for every account of the service, or `listed` for the accounts a maintainer lists),
-    `branding` (optional: `theme`, the name of a `.tar.gz` release file (listed in `SHA256SUMS`)
-    with the style sheet, the logo and the fonts, plus `logo` and `base`; `tagline` per language
-    (`en`, `hu`), `defaultLanguage`, `homepage`; see
-    [theming](../modules/auth/docs/theming.md)), `description` (the name people see, default: the application's
-    name) and `env` (optional renames of the five variables: `publicUrl`, `apiUrl`, `clientId`,
-    `clientSecret`, `redirectUri`). The installer fills in `AUTH_PUBLIC_URL`, `AUTH_API_URL`,
-    `AUTH_CLIENT_ID`, `AUTH_CLIENT_SECRET` and `AUTH_REDIRECT_URI` (none of them may be listed in
-    `env[]`), and puts the variable `AUTH_NETWORK` into `compose.env`: the compose file joins that
-    external network to reach the service as `http://auth:2591`. The application's public address
-    is asked (`--auth-public-url`). `AUTH_REDIRECT_URI` can be changed with `installer env set`.
+  The section of the **`auth`** module (the central sign-in) is described in
+  [the client contract](../modules/auth/docs/client-contract.md): `callbackPath`, `logoutPath`,
+  `access`, `description`, `env` and `branding` (a `theme` archive that is one more release asset,
+  listed in `SHA256SUMS`, and the settings of the look, see
+  [theming](../modules/auth/docs/theming.md)). The installer fills in five `AUTH_*` variables
+  (none of them may be listed in `env[]`) and puts `AUTH_NETWORK` into `compose.env`; the
+  application's public address is asked (`--auth-public-url`).
 - **`env[]`** items:
   - `name`, `description`, `default`;
   - `fixed`: a fixed value that is never asked;
@@ -321,6 +314,8 @@ the installer hard-codes nothing and reads everything from the downloaded `deplo
   "services": { "compiler": { "health": "docker", "timeoutSeconds": 60, "optional": true } }
   ```
 - **`keep`**: how many earlier releases to keep (default 3).
+- **`backups.keep`**: how many of the automatic backups (made by the installer before an update)
+  of each series to keep, 1 to 100 (default 2); see section 4.
 - **`proxy.snippet`**: informational only, printed at the end of an installation. `{port}` is
   substituted, and so is `{basePath}` by the value of the `BASE_PATH` variable of the
   installation (so the printed block follows the sub-path the administrator chose; using
@@ -402,21 +397,21 @@ in use; a module counts as installed when `current/module.json` is valid. The tw
 are kept. A module's own data lives next to them (the database module: `database/data`,
 `database/dumps`, ...).
 
-**The contract** (`installer/modulecontract.py`, `MODULE_API = 2`; the core also accepts modules written for `1`): the entry point is an instance
-of a subclass of `Module` whose hooks all have do-nothing defaults:
+**The contract** (`installer/modulecontract.py`, `MODULE_API = 2`; modules written for `1` are
+still accepted): the entry point is an instance of a subclass of `Module` whose hooks all have
+do-nothing defaults:
 
 - lifecycle: `install`, `update`, `remove(purge, final_backup)`, `status`, `ready`,
   `install_blockers`, `impact_of_update`, `purge_warnings`;
 - command line and menu: `register_install_options`, `register_app_options`, `register_cli`,
   `run_cli`, `menu`;
 - applications: `parse_config`, `describe`, `precheck`, `provision`, `compose_env`,
-  `dump_series`, `backup`, `restore`, `rotatable_secrets`, `rotate_secrets`, `reconfigure`, `apply_release` (API 2) and
-  `deprovision(keep_data)` (called when an application is removed). What a module keeps for an
+  `dump_series`, `backup`, `restore`, `rotatable_secrets`, `rotate_secrets`, `reconfigure`, `apply_release` (API 2) and `deprovision(keep_data)` (called when an application is removed). What a module keeps for an
   application is a JSON record in the application's `.install.json` (`modules.<name>`), never a
   secret.
 
-A module is refused if its `api` is not one the core supports (`SUPPORTED_APIS`: 1 and 2; a module of API 2 on an older core is refused with "update the installer first"), if a dependency is missing or does not fit,
-or if its name is one of the core's own commands. The core never imports a module package.
+A module is refused if its `api` is not one the core supports (1 and 2; an older core refuses
+API 2 with "update the installer first"), if a dependency is missing or does not fit, or if its name is one of the core's own commands. The core never imports a module package.
 
 **How the core calls the per-application hooks.**
 

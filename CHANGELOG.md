@@ -1,58 +1,30 @@
 # Changelog
 
+Core releases are `vX.Y.Z`; module releases are `<module>-vX.Y.Z` (see [Modules](#modules)).
+
 ## Unreleased
 
-- **`auth` 1.2.1**: the dump the service makes before an update is marked as automatic and only
-  the newest two stay (a dump made with `installer auth backup` is never deleted by this); an
-  update also removes the images of the earlier releases. Works with installer 1.2.1 (on an older
-  one the dump stays unmarked and nothing is deleted).
-- **Core 1.2.1: fewer backups kept.** The backups the installer makes by itself before an update
-  are marked `.auto` (`<db>-<version>-<time>.auto.dump`) and only the newest N of each series
-  stay: `backups.keep` in `deploy.json`, default 2. Backups a person made (`installer backup`),
-  the ones made before a restore, the last copy at removal, and every backup made before this
-  version are never counted and never deleted by this rule. The rule of one year stays.
-- **`auth` 1.2.0** (needs installer 1.2.0, `api: 2`): the look of an application comes from its
-  release. `modules.auth.branding.theme` names a `.tar.gz` release file with the style sheet, the
-  logo and the fonts; the module reads it in memory (nothing is extracted; paths, links, sizes are
-  checked) and sets the look on every install and update, and registers the client again (its
-  secret stays), which also gives applications installed before 1.1.0 their sign-out address. A
-  release without `theme` leaves the pages default. **Removed:** `installer auth client brand`
-  (released in 1.1.0), the application is the only source of its look.
-- **Core 1.2.0: release files for modules.** A module can name release files of an application
-  that it needs (`asset_names` in its parsed `modules.<name>` section); the core downloads and
-  verifies them after the plan is confirmed, keeps them in `releases/<version>/modules/<module>/`
-  and hands them to the module in `AppRequest.assets`. New hook `Module.apply_release(request)`:
-  runs for the modules an application already uses on every update, reinstall and rollback (an
-  error stops the update or rollback before anything is switched). `MODULE_API` is now 2; the
-  core still accepts modules written for 1 (`SUPPORTED_APIS = (1, 2)`), a module of API 2 is
-  refused by an older core with "update the installer first". Limits: 8 files per module,
-  32 MiB each.
-- **`auth` 1.1.0**: an application can give its sign-in and registration pages a look of its
-  own (`installer auth client brand`: a style sheet, a logo, fonts; a tagline and a default
-  language per application). The pages have documented ids and classes
-  (`modules/auth/docs/theming.md`) and are served with the same strict content policy as before,
-  so an application's sheet cannot load anything from elsewhere or run a script. An invite can
-  belong to an application (`user add|reset --app`), so its registration wears the look. An
-  application can send a person to `/logout?client_id=…&redirect_uri=…&state=…` to sign them out
-  of this device (every application on it); the service redirects to a registered address
-  (`logoutPath` in `deploy.json`, `client add --logout-redirect`, `client logout-redirect`) and
-  shows no page. New database migration `002_brand.sql` (additive). The files of a look are set
-  by the maintainer: delivering them from an application's release is not possible yet, because
-  a module does not receive the release's files.
-- **`auth` 1.0.1**: the account setup no longer fails with a 403 (`Referrer-Policy: no-referrer`
-  made browsers send `Origin: null` on form posts, which the CSRF check refused; every form was
-  affected). The pages are English by default, with a Hungarian switch (a link at the bottom,
-  remembered in a cookie). The setup asks for the password first and shows the QR code only after
-  the server accepted it, and checks the code before the form is sent, so a rejected entry no
-  longer costs a profile in the authenticator app. The authenticator profile is named after the
-  domain (`TOTP_ISSUER` still overrides it).
-- **New module `auth`** (`auth-v1.0.0`, in `modules/auth/`): a central sign-in service (a Node
-  container) with accounts (password + authenticator app), a sign-in for every application that
-  asks for it (`modules.auth` in `deploy.json`), its own commands (`installer auth ...`) and a
-  menu. The core is unchanged; the module builds on 1.1.0. Module releases may now carry a built
-  asset: `scripts/build_module.py` runs a module's `build_assets.py` (the auth module builds its
-  Docker image, `auth-image.tar.gz`), and `module-release.yml` uploads every file of
-  `SHA256SUMS`.
+Nothing yet.
+
+## 1.2.1
+
+- **Fewer backups kept.** The backups the installer makes by itself before an update are marked
+  `.auto` (`<db>-<version>-<time>.auto.dump`), and only the newest N of each series stay:
+  `backups.keep` in `deploy.json`, default 2. Backups a person made, the ones made before a
+  restore, the last copy at removal and all made before this version are never counted or
+  deleted by this rule. The one-year rule stays.
+
+## 1.2.0
+
+- **Release files for modules.** A module can name release files of an application that it needs
+  (`asset_names` of its parsed `modules.<name>` section). The core downloads and verifies them
+  after the plan is confirmed, keeps them in `releases/<version>/modules/<module>/` and passes
+  them in `AppRequest.assets`. Limits: 8 files per module, 32 MiB each.
+- **New hook `Module.apply_release(request)`**: runs for the modules an application already uses
+  on every update, reinstall and rollback; an error stops the update or rollback before anything
+  is switched.
+- **`MODULE_API` is 2**; modules written for 1 still work (`SUPPORTED_APIS = (1, 2)`). An older
+  core refuses a module of API 2 with "update the installer first".
 
 ## 1.1.0
 
@@ -312,3 +284,31 @@ The first release.
 - Postgres: create the database and user (SCRAM-SHA-256), a backup before every update, restore,
   and deletion of backups older than a year.
 - Self-update by replacing `telepito.pyz`.
+
+## Modules
+
+- **`database`**: see 1.0.0 below (released with the core's modularization).
+- **`auth` 1.2.1** (installer 1.2.1 or later for the new rules): the dump made before an update is
+  marked automatic and only the newest two stay (`installer auth backup` dumps are never
+  deleted); an update removes the images of earlier releases.
+- **`auth` 1.2.0** (needs installer 1.2.0, `api: 2`): the look of an application comes from its
+  release: `modules.auth.branding.theme` names a `.tar.gz` with the style sheet, logo and fonts,
+  read in memory and applied on every install and update; the client is registered again (its
+  secret stays), which also gives older applications their sign-out address. Without `theme` the
+  pages are default. **Removed:** `installer auth client brand` (from 1.1.0).
+- **`auth` 1.1.0**: a look of its own for an application's sign-in and registration pages
+  (documented ids and classes, [theming](modules/auth/docs/theming.md); the same strict content
+  policy, so no script and nothing from elsewhere), invites that belong to an application
+  (`user add|reset --app`), and sign-out from an application (`/logout?client_id=…&redirect_uri=…`
+  signs the person out of this device, every application on it, and redirects to a registered
+  address: `logoutPath`, `client add --logout-redirect`, `client logout-redirect`). New migration
+  `002_brand.sql`.
+- **`auth` 1.0.1**: fixes a 403 on every form (`Referrer-Policy: no-referrer` made browsers send
+  `Origin: null`). The pages are English with a Hungarian switch; the setup asks for the password
+  first and shows the QR code only after the server accepted it; the authenticator profile is
+  named after the domain (`TOTP_ISSUER` overrides it).
+- **`auth` 1.0.0**: a central sign-in service (a Node container): accounts with a password and an
+  authenticator app, a sign-in for every application that asks (`modules.auth`), the
+  `installer auth ...` commands and a menu. Module releases may carry a built asset
+  (`scripts/build_module.py` runs a module's `build_assets.py`; the image is `auth-image.tar.gz`).
+
