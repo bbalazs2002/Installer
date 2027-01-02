@@ -43,7 +43,7 @@ A folder, for example `auth-theme/`, with a `style.css` and whatever it uses:
 ```
 auth-theme/
   style.css        required
-  logo.svg         the logo (named with --logo); png, jpg, webp, gif, svg, ico
+  logo.svg         the logo (named by `logo`); png, jpg, webp, gif, svg, ico
   fonts/app.woff2  woff, woff2, ttf, otf
   background.jpg
 ```

@@ -24,11 +24,12 @@ standard library and tools the server already has (`whiptail`, `openssl`, `docke
 - **Removing** an application (`installer remove`), with an explicit choice about its data, a
   plan on the screen and the name typed, see [Removing](#removing-an-application-or-a-module).
 - **Data volumes** (bind directories below the application's own folder, which may be links or
-  mount points to another disk): every volume is archived
-  (`.tar.gz`) together with the database dump before each update, can be restored, and the
-  archives expire with the dumps. The backups the installer makes before an update are marked `.auto` and only the newest two of each series stay (`"backups": {"keep": N}` in `deploy.json` changes that; backups a person made are never counted). Backups older than a year are deleted, but the newest backup of
-  the database and of each volume is always kept. `installer status` shows where each volume's
-  data really is and how much room is left there. See
+  mount points to another disk): every volume is archived (`.tar.gz`) together with the database
+  dump before each update and can be restored. The backups the installer makes before an update
+  are marked `.auto` and only the newest two of each series stay (`"backups": {"keep": N}` in
+  `deploy.json` changes that; backups a person made are never counted). Backups older than a year
+  are deleted too, but the newest of the database and of each volume always stays.
+  `installer status` shows where each volume's data really is and how much room is left. See
   [Data on another disk](#data-on-another-disk).
 - **Self-update** (replacing `installer.pyz` with verification).
 - **Scripting:** every operation is also a command (`update --all`, `backup`, `restore`, ...)
@@ -301,9 +302,8 @@ finds it taken fails at once instead of waiting.
 
 ## The database module
 
-The `database` module is the first (and, with the core, the only shipped) module: it installs with
-`installer modules install database`. The applications share one Postgres container. Up to 0.4
-the installer only *used* a container somebody had started by hand; since 0.5 it **owns** it:
+The `database` module (`installer modules install database`) gives the applications one shared
+Postgres container, which the module **owns**:
 
 - **Definition.** `database/docker-compose.yml`, `compose.env` (the administrator password, 600)
   and `database.json` live in the installer directory. `installer modules install database` writes them (and `installer database reconfigure` applies them again), and
@@ -313,8 +313,7 @@ the installer only *used* a container somebody had started by hand; since 0.5 it
   `pg_dumpall` is saved in `database/dumps/`, then the container is stopped, renamed
   `<name>-replaced-<time>` (kept, stopped, so it can be started again; remove it yourself when all
   is well) and recreated with the **same data**. The applications lose their connection for a
-  moment. It needs the typed word `RECREATE` (menu, or `modules install database --confirm
-  RECREATE`). If the new container does not start, the old one is started again. With no Postgres
+  moment. It needs the typed word `RECREATE` (menu, or `modules install database --confirm RECREATE`). If the new container does not start, the old one is started again. With no Postgres
   container at all, a new one is created (data in `database/data`, network `shared-infra`): the
   menu asks for the image (default `postgres:17-alpine`) and whether to download it, a script
   passes `--image postgres:16` and, if the image is not on the server, `--pull-image` (the only
@@ -414,6 +413,8 @@ server); its database (`installer_auth`) is created by the `database` module.
                                    (full dumps), data/pgdata/ (the server's data; data/ may be a
                                    link or mount point)
   <module>/releases/<version>/     every other module the same way (module.json, <module>.pyz)
+  auth/                            the auth module's own files: docker-compose.yml, service.env (600),
+                                   auth.json, backups/ (dumps)
   removing/<app>.json              the marker of an interrupted removal
   vault-export.enc                 the default place of a vault export (menu: you can type another)
   vault/vault.enc                  encrypted vault (600)
@@ -430,8 +431,9 @@ server); its database (`installer_auth`) is created by the `database` module.
   shared/data/<directory>/         bind-mounted application data (never rotated or removed);
                                    may be a link or a mount point to another disk
   backups/                         backups; may be a link or a mount point as well
-  backups/<db>-<version>-<time>.dump          600  database backups
-  backups/<volume>-<version>-<time>.tar.gz    600  data volume backups (same time as the dump)
+  backups/<db>-<version>-<time>[.auto].dump          600  database backups
+  backups/<volume>-<version>-<time>[.auto].tar.gz    600  data volume backups (same time as the dump)
+                                   (.auto: made before an update; only the newest two are kept)
   .install.json                    installation record (no passwords; what each module keeps for the application is under `modules`)
 ```
 
@@ -461,9 +463,10 @@ server); its database (`installer_auth`) is created by the `database` module.
   never deletes a link or a mount point, only what is inside.
 - **Modules are verified like the installer:** a module's files are checked against its
   `SHA256SUMS`, its release must match its tag and the contract version, and it runs with the
-  installer's own rights, so only install modules from the repository you trust. Compose files may mount only directories below the application's
-  data directory (`shared/data`), as declared in `deploy.json` (not `docker.sock`, not other host
-  paths, and no named Docker volumes in new releases).
+  installer's own rights, so only install modules from the repository you trust.
+- **Volumes:** compose files may mount only directories below the application's data directory
+  (`shared/data`), as declared in `deploy.json` (no `docker.sock`, no other host paths, no named
+  Docker volumes in new releases).
 
 ## Modules
 
@@ -528,6 +531,8 @@ Running needs only the Python standard library; development needs `ruff` and `my
 python -m pip install ruff mypy
 python -m unittest discover -s core/tests -t core                          # the core's tests
 python -m unittest discover -s modules/database/tests -t modules/database  # a module's tests
+(cd modules/auth && python -m unittest discover -s tests -t .)             # the auth module's tests
+(cd modules/auth/service && npm ci && npm test)                            # its Node service (needs TEST_DATABASE_URL)
 ruff check . && ruff format --check . && mypy                              # static checks
 python scripts/build_pyz.py                                                # dist/installer.pyz
 python scripts/build_module.py database                                    # dist/database/
@@ -561,10 +566,12 @@ that the tag matches the version, builds `installer.pyz` and creates the release
 `installer.pyz` and `SHA256SUMS`. Tags ending in `-rc.1` and the like are pre-releases; the
 self-update does not offer them.
 
-**A module.** 1. Change `version` in `modules/<name>/module.json`, commit. 2.
+**A module.** 1. Change `version` in `modules/<name>/module.json` (and, for `auth`, in
+`service/package.json`, `package-lock.json` and `src/config.js`), commit. 2.
 `git tag <name>-vX.Y.Z && git push origin <name>-vX.Y.Z`. 3. `module-release.yml` runs the whole
 CI, checks that the tag matches `module.json`, builds the assets (`module.json`, `<name>.pyz`,
-`SHA256SUMS`) and creates the release. The core's self-update never takes such a release.
+`SHA256SUMS`, and the module's built files such as `auth-image.tar.gz`) and creates the release
+(never as *Latest*). The core's self-update never takes such a release.
 
 The **major version** of the core and of the database module move together while the contract
 between them (`MODULE_API`) is the same: a new major version of either says that something
@@ -580,6 +587,5 @@ incompatible changed.
    `--database-*`.
 
 Installed applications keep working: their `deploy.json` (`schemaVersion` 1 or 2, with the
-top-level `database` key) is still read, and their `.install.json` is rewritten in the new shape
-(`modules.database`) the next time it is saved. New releases of an application should use
-`schemaVersion: 3` with `modules.database`.
+top-level `database` key) is still read and their `.install.json` is rewritten in the new shape
+the next time it is saved. New releases should use `schemaVersion: 3` with `modules.database`.

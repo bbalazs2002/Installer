@@ -14,7 +14,10 @@ rest over HTTP. The flow is OAuth 2.0 authorization code with PKCE (S256), made 
     "callbackPath": "/auth/callback",
     "logoutPath": "/",
     "access": "all",
-    "branding": { "tagline": { "en": "Your money", "hu": "A pénzed" }, "defaultLanguage": "hu" }
+    "branding": {
+      "theme": "auth-theme.tar.gz", "logo": "logo.svg",
+      "tagline": { "en": "Your money", "hu": "A pénzed" }, "defaultLanguage": "hu"
+    }
   }
 }
 ```
