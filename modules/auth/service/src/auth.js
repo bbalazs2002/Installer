@@ -606,19 +606,16 @@ export class Auth {
     return { client };
   }
 
-  async hasAccess(client, userId) {
+  async hasAccess(client, userId, db = this.pool) {
     if (client.access === 'all') return true;
     return Boolean(
-      await this.one('SELECT 1 FROM client_access WHERE client_id = $1 AND user_id = $2', [
-        client.id,
-        userId,
-      ]),
+      await this.one('SELECT 1 FROM client_access WHERE client_id = $1 AND user_id = $2', [client.id, userId], db),
     );
   }
 
-  async hasLink(userId, clientId) {
+  async hasLink(userId, clientId, db = this.pool) {
     return Boolean(
-      await this.one('SELECT 1 FROM links WHERE user_id = $1 AND client_id = $2', [userId, clientId]),
+      await this.one('SELECT 1 FROM links WHERE user_id = $1 AND client_id = $2', [userId, clientId], db),
     );
   }
 
@@ -709,7 +706,7 @@ export class Auth {
         client.id,
         this.now(),
       ]);
-      await this.event(row.user_id, 'app_login', { clientId: client.id });
+      await this.event(row.user_id, 'app_login', { clientId: client.id }, db);
       return {
         sid,
         user: this.publicUser({ id: row.user_id, email: device.email, name: device.name, email_verified_at: device.email_verified_at }),
@@ -895,7 +892,7 @@ export class Auth {
       const user = await this.findUserByEmail(address, db);
       if (user?.disabled_at) throw new AuthError('The account is disabled; enable it first.', 'disabled');
       if (user) {
-        const has = client.access === 'all' ? await this.hasLink(user.id, client.id) : await this.hasAccess(client, user.id);
+        const has = client.access === 'all' ? await this.hasLink(user.id, client.id, db) : await this.hasAccess(client, user.id, db);
         if (has) return { already: true };
       }
       const pending = await this.one(

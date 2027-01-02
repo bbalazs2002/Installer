@@ -49,7 +49,8 @@ export async function makeWorld(envExtra = {}, { real = false } = {}) {
   url.pathname = `/${name}`;
   const env = testEnv({ DATABASE_URL: url.toString(), ...envExtra });
   const config = loadConfig(env);
-  const pool = createPool(config.databaseUrl);
+  // One connection, as the admin tool runs: a query made outside a transaction from inside one waits forever.
+  const pool = createPool(config.databaseUrl, { max: Number(process.env.TEST_POOL_MAX) || 1 });
   await migrate(pool);
   const clock = real ? { now: () => new Date(), advance() {} } : new Clock();
   const box = new SecretBox({ current: config.totpKey, previous: config.totpKeyPrevious });
