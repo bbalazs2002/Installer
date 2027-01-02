@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Core 1.3.0: a minimum version of a module.** `modules.<name>.minVersion` in `deploy.json`
+  (for example `"1.3.0"`): the core checks it against the installed module and refuses the
+  install or update with "installer modules update <name>" when the module is older. The module
+  does not see the key.
+- **`auth` 1.3.0** (`api: 2`, migration `003`): **invitations.** `installer auth invite
+  add|list|renew|revoke <client> --email ADDRESS` (and a menu entry) make a link a maintainer
+  sends by hand; a new person registers on it, a person with an account signs in and accepts.
+  Nothing exists or is granted until then; for a `listed` application accepting grants the access
+  (`user add --app` does as well). **Refusals:** *Cancel* and *no access* return to the application
+  with `?error=access_denied&state=…`; the *No access* page wears the application's look and offers
+  *Use another account*. **Deleted accounts:** `POST /api/v1/users/check`. **Way back:**
+  `branding.homepage` defaults to the application's address (a path is added to it) and the
+  profile links back. `user.emailVerified` in the answers (an address the person changes is not
+  verified; no mail is sent). An SVG logo may carry its own inline style. Needs installer 1.3.0 to
+  use `minVersion`, otherwise 1.2.0.
+
 - **`auth` 1.2.1**: the dump the service makes before an update is marked as automatic and only
   the newest two stay (a dump made with `installer auth backup` is never deleted by this); an
   update also removes the images of the earlier releases. Works with installer 1.2.1 (on an older

@@ -27,7 +27,19 @@ describe('languages', () => {
     const auth = fs.readFileSync(here('auth.js'), 'utf8');
     for (const m of auth.matchAll(/error: '((?:[^'\\]|\\.)*)'/g)) if (!(m[1] in hungarian)) missing.push(m[1]);
     // Codes and messages of the JSON API are for programs, not for a visitor.
-    const forPrograms = new Set(['invalid_grant', 'Invalid JSON.', 'There is no such client.']);
+    const forPrograms = new Set([
+      'invalid_grant',
+      'Invalid JSON.',
+      'There is no such client.',
+      // What the maintainer's commands (and the JSON API) answer; no visitor sees them.
+      'The name is too long.',
+      'The e-mail address is not valid.',
+      'The account is disabled; enable it first.',
+      'There is already a pending invitation for this address; renew it.',
+      'There is no pending invitation for this address.',
+      'The invitation is not for this account, or it has expired.',
+      'At most 100 ids.',
+    ]);
     assert.deepEqual(missing.filter((text) => !forPrograms.has(text)), []);
   });
 

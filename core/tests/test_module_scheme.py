@@ -16,7 +16,7 @@ from testsupport.fake_portal import FakePortalModule
 
 from installer.envfile import read_env
 from installer.installer import Installer, InstallFailed, ReleaseError
-from installer.manifest import load_manifest
+from installer.manifest import ManifestError, load_manifest
 from installer.modulecontract import ModuleError
 from installer.plan import PlanRequest, build_plan
 from installer.state import inspect_target, load_install_info
@@ -481,3 +481,53 @@ class ReleaseFilesTests(ModuleSchemeCase):
         info = load_install_info(self.target)
         assert info is not None
         self.assertEqual(info.version, "0.2.0")
+
+
+class MinVersionTests(ModuleSchemeCase):
+    """``minVersion`` in a module's section is read by the core, not by the module."""
+
+    def ask(self, minimum: object, *, installed: str | None = "1.0.0") -> Any:
+        from testsupport.fake_release import ReleaseSpec
+
+        spec = ReleaseSpec("0.1.0", migrations=("m1",))
+        spec.manifest.pop("database")
+        spec.manifest.pop("image")
+        spec.manifest["images"] = [{"name": "investment", "asset": "image.tar.gz"}]
+        spec.manifest["schemaVersion"] = 3
+        spec.manifest["modules"] = {"portal": {"required": True, "minVersion": minimum}}
+        release = self.github.add(spec)
+        self.docker.archive_images = ["investment:0.1.0"]
+        self.app_follows_compose()
+        self.deps.modules.installed_version = (  # type: ignore[method-assign]
+            lambda name: Version.parse(installed) if installed else None
+        )
+        return self.installer.install(self.make_job(release))
+
+    def test_an_installed_module_that_is_old_enough_passes_and_never_sees_the_key(self) -> None:
+        captured: list[dict[str, Any]] = []
+        original = self.portal.parse_config
+
+        def spy(raw: Any, app: str) -> Any:
+            captured.append(dict(raw))
+            return original(raw, app)
+
+        self.portal.parse_config = spy  # type: ignore[method-assign]
+        self.ask("1.0.0")
+        self.assertTrue(captured)
+        self.assertNotIn("minVersion", captured[-1])
+
+    def test_an_older_module_is_refused_with_the_command_that_fixes_it(self) -> None:
+        with self.assertRaises(ManifestError) as caught:
+            self.ask("1.2.0")
+        self.assertIn("needs portal 1.2.0 or later (installed: 1.0.0)", str(caught.exception))
+        self.assertIn("installer modules update portal", str(caught.exception))
+        self.assertNotIn("provision:investment", self.portal.calls)
+
+    def test_a_version_that_is_not_one_is_refused(self) -> None:
+        for bad in ("soon", 3, ["1"]):
+            with self.subTest(minVersion=bad), self.assertRaises(ManifestError):
+                self.ask(bad)
+                self.setUp()
+
+    def test_an_unknown_installed_version_is_not_in_the_way(self) -> None:
+        self.ask("9.0.0", installed=None)

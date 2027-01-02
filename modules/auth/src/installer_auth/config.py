@@ -77,6 +77,16 @@ def check_url(text: str, what: str) -> str:
     return value
 
 
+def _homepage(text: str) -> str:
+    """A full address, or a path on the application's own address (``/start``)."""
+    what = "modules.auth.branding.homepage"
+    if not text.startswith("/"):
+        return check_url(text, what)
+    if text.startswith("//") or any(c in text for c in "?#\\ ") or ".." in text.split("/"):
+        raise ModuleError(f"{what} must be a full address or a plain path like /start.")
+    return text
+
+
 @dataclass(frozen=True)
 class AuthSpec:
     description: str
@@ -199,7 +209,7 @@ def parse_branding(raw: Any) -> dict[str, Any]:
     if "homepage" in raw:
         if not isinstance(raw["homepage"], str):
             raise ModuleError("modules.auth.branding.homepage must be an address.")
-        out["homepage"] = check_url(raw["homepage"], "modules.auth.branding.homepage")
+        out["homepage"] = _homepage(raw["homepage"])
     return out
 
 

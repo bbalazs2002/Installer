@@ -455,6 +455,12 @@ call (read the content, do not keep the path). The module file list is not part 
   `ModuleError` stops an update or a rollback before anything is switched. It returns `None`
   (record unchanged) or a `Provision` (new record, `env` added to `.env.production`).
 
+**A minimum version.** An application can ask for a newer module than it was written for:
+`"modules": {"auth": {"minVersion": "1.3.0", ...}}`. The core reads `minVersion` itself (the module
+never sees it) and compares it with the installed module before anything is planned: too old
+ends with "needs auth 1.3.0 or later (installed: 1.2.1): installer modules update auth". Only
+modules have it; there is no such key for the installer itself.
+
 **How modules reach each other.** One way only, and the same for every module: a module may use
 the modules listed in its own `dependsOn`, as a *consumer*, exactly like an application does.
 `ctx.dependency("name")` returns a handle with the dependency's loaded `module`, its `version`

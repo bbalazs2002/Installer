@@ -21,6 +21,9 @@ from .manifest import Manifest, ManifestError, with_module_configs
 from .modulecontract import AppRequest, ModuleError
 from .modulehost import ModuleHost
 from .state import InstallInfo
+from .versions import Version, VersionError
+
+MIN_VERSION_KEY = "minVersion"
 
 # The release files of an application that modules asked for: module -> {name: path}.
 ModuleAssets = Mapping[str, Mapping[str, Path]]
@@ -79,11 +82,29 @@ class AppModules:
                 continue
             try:
                 module = self._host.module(use.name)
-                configs[use.name] = module.parse_config(use.section, manifest.name)
+                section = dict(use.section)
+                self._check_min_version(use.name, section.pop(MIN_VERSION_KEY, None))
+                configs[use.name] = module.parse_config(section, manifest.name)
             except ModuleError as exc:
                 if strict:
                     raise ManifestError(f"modules.{use.name}: {exc}") from exc
         return with_module_configs(manifest, configs)
+
+    def _check_min_version(self, name: str, wanted: Any) -> None:
+        """``minVersion`` of a module's section is the core's: the module never sees it."""
+        if wanted is None:
+            return
+        try:
+            needed = Version.parse(wanted)
+        except VersionError as exc:
+            raise ModuleError(f"minVersion must be a version like 1.2.0, not {wanted!r}.") from exc
+        assert self._host is not None
+        have = self._host.installed_version(name)
+        if have is not None and have < needed:
+            raise ModuleError(
+                f"needs {name} {needed} or later (installed: {have}): "
+                f"installer modules update {name}"
+            )
 
     def not_installed(self, manifest: Manifest) -> list[str]:
         """The modules the application uses that are not installed."""

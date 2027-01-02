@@ -8,6 +8,7 @@ from installer.errors import InstallerError, UserAbort
 from installer.modulecontract import ModuleContext
 from installer.ui.base import Item, UiBack
 
+from .cli import invite_text
 from .service import AuthService
 
 
@@ -42,6 +43,21 @@ def _add_user(ctx: ModuleContext) -> None:
         "user", "add", "--email", email, "--name", name, *(["--admin"] if admin else [])
     )
     _show(ctx, "New account", f"Send this link to {email} (it works once):\n\n{made['link']}")
+
+
+def _invite(ctx: ModuleContext) -> None:
+    service = AuthService(ctx)
+    clients = [c["id"] for c in service.admin("client", "list")["clients"]]
+    if not clients:
+        ctx.ui.message("There is no application yet.", title="Invitation")
+        return
+    client = ctx.ui.menu("An invitation to which application?", [Item(c, c) for c in clients])
+    email = ctx.ui.text("E-mail address of the person:", title="Invitation")
+    name = ctx.ui.text("Name (may stay empty):", title="Invitation", default="")
+    made = service.admin(
+        "invite", "add", "--client", client, "--email", email, *(["--name", name] if name else [])
+    )
+    _show(ctx, "Invitation", invite_text(made, email, client))
 
 
 def _unlock(ctx: ModuleContext) -> None:
@@ -82,6 +98,7 @@ def auth_menu(ctx: ModuleContext) -> None:
         "status": _status,
         "users": _users,
         "add": _add_user,
+        "invite": _invite,
         "unlock": _unlock,
         "backup": _backup,
         "start": lambda c: _control(c, "start"),
@@ -92,6 +109,7 @@ def auth_menu(ctx: ModuleContext) -> None:
         Item("status", "Status"),
         Item("users", "Accounts"),
         Item("add", "New account"),
+        Item("invite", "Invite someone to an application"),
         Item("unlock", "Unlock an account"),
         Item("backup", "Back up the database"),
         Item("start", "Start"),

@@ -99,7 +99,7 @@ export class Auth {
         throw new AuthError('There is already an account with this e-mail address.', 'exists');
       }
       const user = await this.one(
-        'INSERT INTO users (email, name, is_admin, created_at) VALUES ($1, $2, $3, $4) RETURNING *',
+        'INSERT INTO users (email, name, is_admin, created_at, email_verified_at) VALUES ($1, $2, $3, $4, $4) RETURNING *',
         [address, display, isAdmin, this.now()],
         db,
       );
@@ -629,6 +629,7 @@ export class Auth {
        ON CONFLICT DO NOTHING RETURNING user_id`,
       [userId, clientId, this.now()],
     );
+    await this.pool.query('DELETE FROM gone_links WHERE client_id = $1 AND user_id = $2', [clientId, userId]);
     if (made) await this.event(userId, 'linked', { clientId, ip });
   }
 
@@ -654,7 +655,7 @@ export class Auth {
   // ------------------------------------------------------------------------------------ API
 
   publicUser(user) {
-    return { id: user.id, email: user.email, name: user.name };
+    return { id: user.id, email: user.email, name: user.name, emailVerified: Boolean(user.email_verified_at) };
   }
 
   /** ``POST /api/v1/token``: the code becomes an application session. */
@@ -683,7 +684,7 @@ export class Auth {
         row.redirect_uri === redirect &&
         safeEqual(pkceChallenge(verifier), row.code_challenge);
       const device = await this.one(
-        `SELECT s.*, u.email, u.name, u.disabled_at FROM device_sessions s
+        `SELECT s.*, u.email, u.name, u.disabled_at, u.email_verified_at FROM device_sessions s
            JOIN users u ON u.id = s.user_id WHERE s.id = $1`,
         [row.device_session_id],
         db,
@@ -711,7 +712,7 @@ export class Auth {
       await this.event(row.user_id, 'app_login', { clientId: client.id });
       return {
         sid,
-        user: this.publicUser({ id: row.user_id, email: device.email, name: device.name }),
+        user: this.publicUser({ id: row.user_id, email: device.email, name: device.name, email_verified_at: device.email_verified_at }),
         checkAfter: this.config.appCheckMaxSeconds,
       };
     });
@@ -726,7 +727,7 @@ export class Auth {
     const row = await this.one(
       `SELECT a.*, s.revoked_at AS d_revoked, s.revoke_reason AS d_reason, s.expires_at AS d_expires,
               s.created_at AS d_created, s.last_seen_at AS d_seen, s.id AS d_id,
-              u.email, u.name, u.disabled_at
+              u.email, u.name, u.disabled_at, u.email_verified_at
          FROM app_sessions a
          LEFT JOIN device_sessions s ON s.id = a.device_session_id
          LEFT JOIN users u ON u.id = a.user_id
@@ -763,7 +764,7 @@ export class Auth {
     await this.touchDeviceSession({ id: row.d_id, created_at: row.d_created, last_seen_at: row.d_seen });
     return {
       active: true,
-      user: this.publicUser({ id: row.user_id, email: row.email, name: row.name }),
+      user: this.publicUser({ id: row.user_id, email: row.email, name: row.name, email_verified_at: row.email_verified_at }),
       checkAfter: this.config.appCheckMaxSeconds,
     };
   }
@@ -820,7 +821,8 @@ export class Auth {
     const address = normalizeEmail(newEmail);
     const other = await this.findUserByEmail(address);
     if (other && other.id !== userId) throw new AuthError('There is already an account with this e-mail address.', 'exists');
-    await this.pool.query('UPDATE users SET email = $2 WHERE id = $1', [userId, address]);
+    // A changed address is not confirmed by anybody: applications are told so (emailVerified).
+    await this.pool.query('UPDATE users SET email = $2, email_verified_at = NULL WHERE id = $1', [userId, address]);
     await this.event(userId, 'email_changed', { ip });
   }
 
@@ -867,7 +869,220 @@ export class Auth {
   async unlink(userId, clientId, ip) {
     await this.signOutOfClient(userId, clientId, 'unlinked');
     await this.pool.query('DELETE FROM links WHERE user_id = $1 AND client_id = $2', [userId, clientId]);
+    await this.pool.query(
+      `INSERT INTO gone_links (client_id, user_id, reason, at) VALUES ($1, $2, 'unlinked', $3)
+       ON CONFLICT (client_id, user_id) DO UPDATE SET reason = 'unlinked', at = EXCLUDED.at`,
+      [clientId, userId, this.now()],
+    );
     await this.event(userId, 'unlinked', { clientId, ip });
+  }
+
+
+  // ------------------------------------------------------------------------- invitations
+  //
+  // An invitation belongs to an application and an address. It makes no account and no access
+  // until the person accepts it, and opening the link changes nothing.
+
+  /** Makes an invitation. ``{ already: true }`` when the address already has what it gives. */
+  async createInvitation({ clientId, email, name = null, renew = false }) {
+    const address = normalizeEmail(email);
+    if (!/^[^@\s]+@[^@\s]+$/.test(address)) throw new AuthError('The e-mail address is not valid.', 'bad_email');
+    const suggested = String(name ?? '').trim();
+    if (suggested.length > 100) throw new AuthError('The name is too long.', 'bad_name');
+    return transaction(this.pool, async (db) => {
+      const client = await this.getClient(clientId, db);
+      if (!client || client.disabled_at) throw new AuthError('There is no such client.', 'no_client');
+      const user = await this.findUserByEmail(address, db);
+      if (user?.disabled_at) throw new AuthError('The account is disabled; enable it first.', 'disabled');
+      if (user) {
+        const has = client.access === 'all' ? await this.hasLink(user.id, client.id) : await this.hasAccess(client, user.id);
+        if (has) return { already: true };
+      }
+      const pending = await this.one(
+        `SELECT token_hash FROM invitations WHERE client_id = $1 AND email = $2
+            AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > $3`,
+        [client.id, address, this.now()],
+        db,
+      );
+      if (pending && !renew) {
+        throw new AuthError('There is already a pending invitation for this address; renew it.', 'pending');
+      }
+      if (pending) {
+        await db.query('UPDATE invitations SET revoked_at = $3 WHERE client_id = $1 AND email = $2 AND accepted_at IS NULL AND revoked_at IS NULL', [client.id, address, this.now()]);
+      } else if (renew) {
+        throw new AuthError('There is no pending invitation for this address.', 'no_invitation');
+      }
+      const token = randomToken();
+      const expiresAt = new Date(this.now().getTime() + this.config.inviteValidHours * 60 * MINUTE);
+      await db.query(
+        `INSERT INTO invitations (token_hash, client_id, email, name, expires_at, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [sha256(token), client.id, address, suggested || null, expiresAt, this.now()],
+      );
+      await this.event(user?.id ?? null, 'invite_created', { clientId: client.id }, db);
+      return { already: false, token, expiresAt, link: `${this.config.publicUrl}/invite/${token}` };
+    });
+  }
+
+  /** Ends the pending invitation of an address for an application. */
+  async revokeInvitation({ clientId, email }) {
+    const made = await this.one(
+      `UPDATE invitations SET revoked_at = $3 WHERE client_id = $1 AND email = $2
+          AND accepted_at IS NULL AND revoked_at IS NULL RETURNING token_hash`,
+      [clientId, normalizeEmail(email), this.now()],
+    );
+    if (!made) throw new AuthError('There is no pending invitation for this address.', 'no_invitation');
+    await this.event(null, 'invite_revoked', { clientId });
+  }
+
+  async listInvitations(clientId = null) {
+    const rows = await this.q(
+      `SELECT client_id, email, name, created_at, expires_at, accepted_at, revoked_at FROM invitations
+        WHERE ($1::text IS NULL OR client_id = $1) ORDER BY created_at DESC`,
+      [clientId],
+    );
+    const now = this.now();
+    return rows.map((r) => ({
+      client: r.client_id,
+      email: r.email,
+      name: r.name,
+      createdAt: r.created_at,
+      expiresAt: r.expires_at,
+      status: r.accepted_at ? 'accepted' : r.revoked_at ? 'revoked' : new Date(r.expires_at) <= now ? 'expired' : 'pending',
+    }));
+  }
+
+  /** The invitation of ``token`` if it can still be accepted, with whether its address has an account. */
+  async findInvitation(token, db = this.pool) {
+    if (typeof token !== 'string' || token.length < 20) return null;
+    const invitation = await this.one(
+      `SELECT * FROM invitations WHERE token_hash = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > $2`,
+      [sha256(token), this.now()],
+      db,
+    );
+    if (!invitation) return null;
+    const user = await this.findUserByEmail(invitation.email, db);
+    return { ...invitation, user };
+  }
+
+  /** Access, link and the used-up invitation, together (stands for the *connect* question). */
+  async #grant(db, client, userId, ip) {
+    if (client.access === 'listed') {
+      await db.query('INSERT INTO client_access (client_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [client.id, userId]);
+    }
+    const made = await this.one(
+      `INSERT INTO links (user_id, client_id, created_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING user_id`,
+      [userId, client.id, this.now()],
+      db,
+    );
+    await db.query('DELETE FROM gone_links WHERE client_id = $1 AND user_id = $2', [client.id, userId]);
+    if (made) await this.event(userId, 'linked', { clientId: client.id, ip }, db);
+  }
+
+  /** A person who has an account accepts (the caller checked that it is the invited address). */
+  async acceptInvitation(token, userId, ip) {
+    return transaction(this.pool, async (db) => {
+      const invitation = await this.findInvitation(token, db);
+      if (!invitation?.user || invitation.user.id !== userId) {
+        throw new AuthError('The invitation is not for this account, or it has expired.', 'expired');
+      }
+      const client = await this.getClient(invitation.client_id, db);
+      if (!client || client.disabled_at) throw new AuthError('The application is not available.', 'no_client');
+      const used = await this.one(
+        'UPDATE invitations SET accepted_at = $2 WHERE token_hash = $1 AND accepted_at IS NULL RETURNING token_hash',
+        [invitation.token_hash, this.now()],
+        db,
+      );
+      if (!used) throw new AuthError('The invitation was already used.', 'expired');
+      await this.#grant(db, client, userId, ip);
+      await this.event(userId, 'invite_accepted', { clientId: client.id, ip }, db);
+      return { client };
+    });
+  }
+
+  /** What the new-person form may be checked for without changing anything. */
+  async checkInvitationSetup(token, { password, password2, secret, tag, code }, step = 'all') {
+    const invitation = await this.findInvitation(token);
+    if (!invitation || invitation.user) throw new AuthError('The link has expired or was already used.', 'expired');
+    const problem = passwordProblem(password, invitation.email);
+    if (problem) throw new AuthError(problem, 'bad_password');
+    if (password !== password2) throw new AuthError('The two passwords do not match.', 'bad_password');
+    if (step === 'all') {
+      if (typeof secret !== 'string' || tag !== this.setupTag(token, secret)) {
+        throw new AuthError('This page has expired, please reload it.', 'expired');
+      }
+      if (matchTotp(secret, String(code ?? '').trim(), 0, this.now().getTime()) === null) {
+        throw new AuthError('The code does not match. Check the clock of your phone and try again.', 'bad_code');
+      }
+    }
+    return invitation;
+  }
+
+  /**
+   * A new person accepts: the account (password and authenticator), the access and the link are
+   * made together, the invitation is used up and the device is signed in. Returns the recovery
+   * codes (shown once) and the device session.
+   */
+  async acceptInvitationAsNew(token, form, { ip, userAgent }) {
+    const invitation = await this.checkInvitationSetup(token, form);
+    const display = String(form.name ?? '').trim();
+    if (!display || display.length > 100) throw new AuthError('The name is required.', 'bad_name');
+    const passwordHash = await this.hasher.hash(form.password);
+    const sealed = this.box.seal(form.secret);
+    return transaction(this.pool, async (db) => {
+      const used = await this.one(
+        'UPDATE invitations SET accepted_at = $2 WHERE token_hash = $1 AND accepted_at IS NULL AND revoked_at IS NULL RETURNING token_hash',
+        [invitation.token_hash, this.now()],
+        db,
+      );
+      if (!used) throw new AuthError('The invitation was already used.', 'expired');
+      if (await this.findUserByEmail(invitation.email, db)) {
+        throw new AuthError('There is already an account with this e-mail address.', 'exists');
+      }
+      const client = await this.getClient(invitation.client_id, db);
+      if (!client || client.disabled_at) throw new AuthError('The application is not available.', 'no_client');
+      const user = await this.one(
+        'INSERT INTO users (email, name, created_at, email_verified_at) VALUES ($1, $2, $3, $3) RETURNING *',
+        [invitation.email, display, this.now()],
+        db,
+      );
+      await db.query(
+        `INSERT INTO identities (user_id, provider, subject, secret_hash, created_at) VALUES ($1, 'password', $2, $3, $4)`,
+        [user.id, user.id, passwordHash, this.now()],
+      );
+      await db.query('INSERT INTO totp (user_id, secret_enc, last_step, created_at) VALUES ($1, $2, 0, $3)', [user.id, sealed, this.now()]);
+      const recovery = await this.#replaceRecoveryCodes(user.id, db);
+      await this.#grant(db, client, user.id, ip);
+      await this.event(user.id, 'user_created', {}, db);
+      await this.event(user.id, 'invite_accepted', { clientId: client.id, ip }, db);
+      const device = await this.createDeviceSession(user.id, ip, userAgent, db);
+      return { recoveryCodes: recovery, email: user.email, token: device.token, client };
+    });
+  }
+
+  // ------------------------------------------------------------------------- deleted accounts
+
+  /** ``POST /api/v1/users/check``: what became of accounts this application knows by id. */
+  async checkUsers(client, ids) {
+    if (!Array.isArray(ids) || ids.length > 100) throw new AuthError('At most 100 ids.', 'bad_request');
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const result = {};
+    for (const raw of ids) {
+      const id = String(raw);
+      result[id] = 'unknown';
+      if (!uuid.test(id)) continue;
+      const user = await this.getUser(id);
+      const linked = user ? await this.hasLink(id, client.id) : false;
+      const gone = await this.one('SELECT reason FROM gone_links WHERE client_id = $1 AND user_id = $2', [client.id, id]);
+      if (user && linked) {
+        result[id] = user.disabled_at ? 'disabled' : (await this.hasAccess(client, id)) ? 'active' : 'unlinked';
+      } else if (!user && gone) {
+        result[id] = 'deleted';
+      } else if (gone?.reason === 'unlinked') {
+        result[id] = 'unlinked';
+      }
+    }
+    return { users: result };
   }
 
   // ---------------------------------------------------------------------------- maintenance
@@ -891,6 +1106,7 @@ export class Auth {
         [],
       ),
       setups: await run('DELETE FROM setup_tokens WHERE expires_at < $1', [week]),
+      invitations: await run('DELETE FROM invitations WHERE expires_at < $1 AND accepted_at IS NULL', [week]),
     };
   }
 
