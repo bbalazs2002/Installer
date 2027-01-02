@@ -295,6 +295,10 @@ The first release.
 ## Modules
 
 - **`database`**: see 1.0.0 below (released with the core's modularization).
+- **`auth` 1.3.2**: `installer auth invite add` (and the menu entry) for an address that already has
+  an account waited until the command timed out; it answers now. The maintainer tool works on a
+  single database connection, and a check inside the invitation used another one. The tests now run
+  on one connection as well.
 - **`auth` 1.3.1**: profile page fixes: the buttons under *Signed-in devices* no longer show a stray
   class name and sit apart, changing the password asks for it twice, and *Set up a new phone* is now
   *Change phone*.
