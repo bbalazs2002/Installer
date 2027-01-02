@@ -380,4 +380,45 @@ describe('invitations and the rest of 1.3.0', { skip }, () => {
     });
     assert.match(await mismatch.text(), /The two passwords do not match/);
   });
+
+  // ------------------------------------------------------------------------ deleting an account
+
+  const deleteForm = (browser, user, extra = {}) =>
+    browser.go(ui, '/profile/delete', {
+      method: 'POST',
+      form: { _csrf: browser.csrf, confirm_email: user.email, current_password: PASSWORD, current_code: currentCode(world, user.secret, 1), ...extra },
+    });
+
+  test('a person deletes their own account: checks first, then everything goes and the apps learn it', async () => {
+    const user = await newUser();
+    const browser = await signedIn(user);
+    await sidFor(browser, 'pub');
+    const html = await (await browser.go(ui, '/profile')).text();
+    assert.match(html, /id="profile-delete"/);
+    assert.match(html, /name="confirm_email"/);
+    const wrongAddress = await deleteForm(browser, user, { confirm_email: 'other@example.test' });
+    assert.equal(wrongAddress.status, 400);
+    assert.match(await wrongAddress.text(), /The e-mail address does not match/);
+    const wrongPassword = await deleteForm(browser, user, { current_password: 'nope' });
+    assert.equal(wrongPassword.status, 400);
+    assert.equal((await world.pool.query('SELECT 1 FROM users WHERE id = $1', [user.user.id])).rowCount, 1);
+    const done = await deleteForm(browser, user);
+    assert.equal(done.status, 200);
+    assert.match(await done.text(), /data-page="account-deleted"/);
+    assert.equal((await world.pool.query('SELECT 1 FROM users WHERE id = $1', [user.user.id])).rowCount, 0);
+    assert.equal((await browser.go(ui, '/profile')).status, 303, 'signed out');
+    assert.equal((await post('pub', '/api/v1/users/check', { ids: [user.user.id] })).users[user.user.id], 'deleted');
+  });
+
+  test('the last administrator stays, by the profile and by the tool; another admin may go', async () => {
+    const first = await readyUser(world, { email: 'boss1@example.test', name: 'Boss', admin: true });
+    await assert.rejects(() => world.admin.userDelete({ email: first.email }), /last administrator/);
+    const browser = await signedIn(first);
+    const refused = await deleteForm(browser, first);
+    assert.equal(refused.status, 400);
+    assert.match(await refused.text(), /last administrator/);
+    const second = await readyUser(world, { email: 'boss2@example.test', name: 'Boss 2', admin: true });
+    await world.admin.userDelete({ email: second.email });
+    assert.equal((await world.pool.query('SELECT 1 FROM users WHERE id = $1', [first.user.id])).rowCount, 1);
+  });
 });

@@ -18,6 +18,7 @@ contract**: a minor release may add some, it never removes or renames one.
 | `recovery-codes` | `/setup/<token>` (after saving) | the ten one-time codes, shown once | base + own |
 | `invite` | `/invite/<token>` | an invitation to the application (a new person's form, or an account's *Accept* button) | base + own |
 | `no-access` | `/authorize`, `/invite/<token>` | the signed-in account may not use the application, or is not the invited one | base + own |
+| `account-deleted` | `/profile/delete` | the person deleted the account | base |
 | `setup-invalid` | `/setup/<token>`, `/invite/<token>` | the link is used up, revoked or has expired | base |
 | `error` | `/authorize` | the application is unknown or the request is wrong | base |
 | `logged-out` | `/logout` | a sign-out the person started, or one an application started with an address the service does not accept | base |

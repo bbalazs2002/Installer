@@ -376,7 +376,10 @@ export class Auth {
     const passwordOk = identity?.secret_hash
       ? await this.hasher.verify(identity.secret_hash, String(password ?? ''))
       : await this.hasher.verifyNothing(String(password ?? ''));
-    const second = passwordOk ? await this.#secondFactor(userId, { code, recovery }) : false;
+    // One field on the profile pages: an authenticator code or a recovery code.
+    const second = passwordOk
+      ? (await this.#secondFactor(userId, { code })) || (recovery ? await this.#secondFactor(userId, { recovery }) : false)
+      : false;
     if (!passwordOk || !second) {
       await this.#fail(user, ip, 'login');
       return false;
@@ -821,6 +824,38 @@ export class Auth {
     // A changed address is not confirmed by anybody: applications are told so (emailVerified).
     await this.pool.query('UPDATE users SET email = $2, email_verified_at = NULL WHERE id = $1', [userId, address]);
     await this.event(userId, 'email_changed', { ip });
+  }
+
+  /**
+   * Deletes an account with everything of it. The applications it was linked to may still ask what
+   * became of it (``users/check``): only its id stays for them. The last administrator stays.
+   */
+  async deleteUser(userId) {
+    await transaction(this.pool, async (db) => {
+      const user = await this.one('SELECT * FROM users WHERE id = $1 FOR UPDATE', [userId], db);
+      if (!user) throw new AuthError('There is no such account.', 'no_user');
+      if (user.is_admin) {
+        const others = await this.one(
+          'SELECT count(*)::int AS n FROM users WHERE is_admin AND id <> $1 AND disabled_at IS NULL',
+          [userId],
+          db,
+        );
+        if (!others.n) throw new AuthError('This is the last administrator; make another one first.', 'last_admin');
+      }
+      await db.query(
+        `UPDATE app_sessions SET revoked_at = $2, revoke_reason = 'user_deleted'
+          WHERE user_id = $1 AND revoked_at IS NULL`,
+        [userId, this.now()],
+      );
+      await db.query(
+        `INSERT INTO gone_links (client_id, user_id, reason, at)
+         SELECT client_id, user_id, 'deleted', $2 FROM links WHERE user_id = $1
+         ON CONFLICT (client_id, user_id) DO UPDATE SET reason = 'deleted', at = EXCLUDED.at`,
+        [userId, this.now()],
+      );
+      await db.query('DELETE FROM users WHERE id = $1', [userId]);
+      await db.query('UPDATE events SET user_id = NULL WHERE user_id = $1', [userId]);
+    });
   }
 
   async changePassword(userId, newPassword, ip) {

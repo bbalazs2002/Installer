@@ -60,6 +60,25 @@ def _invite(ctx: ModuleContext) -> None:
     _show(ctx, "Invitation", invite_text(made, email, client))
 
 
+def _delete_user(ctx: ModuleContext) -> None:
+    service = AuthService(ctx)
+    emails = [u["email"] for u in service.admin("user", "list")["users"]]
+    if not emails:
+        ctx.ui.message("There are no accounts.", title="Delete an account")
+        return
+    email = ctx.ui.menu("Delete which account?", [Item(e, e) for e in emails])
+    typed = ctx.ui.text(
+        f"This deletes {email} with its devices and links to applications, for good.\n"
+        "Type the e-mail address to confirm:",
+        title="Delete an account",
+    )
+    if typed.strip().lower() != email.lower():
+        ctx.ui.message("The address did not match. Nothing was deleted.", title="Delete an account")
+        return
+    service.admin("user", "delete", "--email", email)
+    ctx.ui.message(f"{email} was deleted.", title="Delete an account")
+
+
 def _unlock(ctx: ModuleContext) -> None:
     service = AuthService(ctx)
     locked = [u["email"] for u in service.admin("user", "list")["users"] if u["locked"]]
@@ -100,6 +119,7 @@ def auth_menu(ctx: ModuleContext) -> None:
         "add": _add_user,
         "invite": _invite,
         "unlock": _unlock,
+        "delete": _delete_user,
         "backup": _backup,
         "start": lambda c: _control(c, "start"),
         "restart": lambda c: _control(c, "restart"),
@@ -111,6 +131,7 @@ def auth_menu(ctx: ModuleContext) -> None:
         Item("add", "New account"),
         Item("invite", "Invite someone to an application"),
         Item("unlock", "Unlock an account"),
+        Item("delete", "Delete an account"),
         Item("backup", "Back up the database"),
         Item("start", "Start"),
         Item("restart", "Restart"),
