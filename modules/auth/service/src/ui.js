@@ -22,7 +22,7 @@ import { DEFAULT_LANG, LANGS, translator } from './i18n.js';
 import * as pages from './pages.js';
 
 const STATIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'static');
-const STATIC_TYPES = { 'style.css': 'text/css; charset=utf-8', 'login.js': 'text/javascript; charset=utf-8', 'setup.js': 'text/javascript; charset=utf-8' };
+const STATIC_TYPES = { 'style.css': 'text/css; charset=utf-8', 'login.js': 'text/javascript; charset=utf-8', 'setup.js': 'text/javascript; charset=utf-8', 'logo.svg': 'image/svg+xml' };
 const AUTHORIZE_PARAMS = ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method'];
 
 /** The address of an application: the origin of its first registered redirect address. */

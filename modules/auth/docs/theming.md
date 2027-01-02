@@ -105,6 +105,7 @@ Every page has this frame. Page-specific elements are listed below it.
       <span id="brand-name" class="brand-name">Garage</span>
       <p id="brand-tagline" class="brand-tagline">          <!-- only with a tagline -->
     </header>
+    <img id="auth-logo" class="auth-logo">                  <!-- the service's own logo; only when no application is known -->
     <h1 id="page-title" class="page-title">
     <p id="page-lead" class="page-lead">                    <!-- when there is one -->
     <p id="page-notice" class="notice notice-error|notice-ok">   <!-- an error or a confirmation -->
