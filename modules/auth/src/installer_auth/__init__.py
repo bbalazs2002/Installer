@@ -363,7 +363,7 @@ class AuthModule(Module):
         secret = made.get("secret")
         if not secret:
             raise ModuleError("The auth service did not issue a client secret.")
-        brand_sha = self._apply_look(request, service, spec, None)
+        brand_sha = self._apply_look(request, service, spec, app_url, None)
         request.ctx.log.redactor.register(secret)
         env = {
             spec.name("publicUrl"): state.public_url,
@@ -400,11 +400,15 @@ class AuthModule(Module):
             "--logout-redirect", app_url + spec.logout_path,
             "--source", f"managed:{request.app}",
         )  # fmt: skip
-        record["brandSha256"] = self._apply_look(request, service, spec, record.get("brandSha256"))
+        record["brandSha256"] = self._apply_look(
+            request, service, spec, app_url, record.get("brandSha256")
+        )
         return Provision(record=record)
 
     @staticmethod
-    def _apply_look(request: AppRequest, service: AuthService, spec: AuthSpec, known: Any) -> str:
+    def _apply_look(
+        request: AppRequest, service: AuthService, spec: AuthSpec, app_url: str, known: Any
+    ) -> str:
         """Set the client's look from the release (``request.assets``) and the section; returns
         a fingerprint of what was set. Equal to ``known``: nothing is sent."""
         files: dict[str, str] | None = None
@@ -414,6 +418,9 @@ class AuthModule(Module):
                 raise ModuleError(f"The release file {spec.theme} was not given to the module.")
             files = read_theme(path)
         meta = dict(spec.branding)
+        # Where *Back to the application* leads: the application's own address unless told.
+        homepage = str(meta.get("homepage") or "")
+        meta["homepage"] = app_url + homepage if homepage.startswith("/") else homepage or app_url
         digest = hashlib.sha256(
             json.dumps([meta, files], sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()

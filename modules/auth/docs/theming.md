@@ -16,8 +16,10 @@ contract**: a minor release may add some, it never removes or renames one.
 | `connect` | `/authorize` | the first time a person connects the application | base + own |
 | `setup` | `/setup/<token>` | registration, or a reset, from an invite | base + own |
 | `recovery-codes` | `/setup/<token>` (after saving) | the ten one-time codes, shown once | base + own |
-| `setup-invalid` | `/setup/<token>` | the link is used up or has expired | base |
-| `error` | `/authorize` | the application is unknown, the request is wrong, or the person has no access | base |
+| `invite` | `/invite/<token>` | an invitation to the application (a new person's form, or an account's *Accept* button) | base + own |
+| `no-access` | `/authorize`, `/invite/<token>` | the signed-in account may not use the application, or is not the invited one | base + own |
+| `setup-invalid` | `/setup/<token>`, `/invite/<token>` | the link is used up, revoked or has expired | base |
+| `error` | `/authorize` | the application is unknown or the request is wrong | base |
 | `logged-out` | `/logout` | a sign-out the person started, or one an application started with an address the service does not accept | base |
 | `profile` | `/profile` and its actions | the person's account | base |
 | `rebind` | `/profile/totp` | a new authenticator app | base |
@@ -25,7 +27,8 @@ contract**: a minor release may add some, it never removes or renames one.
 
 The application's look appears on the pages of **its own** sign-in (`/login` reached from its
 `/authorize`, and `/authorize`) and on the registration of an invite that was made for it
-(`installer auth user add --app <client>`, `user reset --app <client>`). Everything else (the
+(`installer auth user add --app <client>`, `user reset --app <client>`), on an invitation and on
+the *No access* page. Everything else (the
 profile, errors, sign-out pages, and `/login` opened directly) has the default look.
 
 Other addresses are not pages: `/` redirects, `/lang/<en|hu>` sets the language, `/logout?...`
@@ -173,6 +176,31 @@ ul#recovery-codes.codes > li.code-item > code.code      (ten of them)
 p#recovery-done.page-done
 div.button-row > a#recovery-continue.button.button-primary   (to the homepage, or /login)
 ```
+
+### `invite`
+
+For a new person it is the `setup` form (same ids) with `label.field.field-name >
+input#setup-name.field-input` above the passwords; its script checks at `/invite/<token>/check`.
+For a person with an account:
+
+```
+form#invite-form.form
+  div.button-row  button#invite-accept.button.button-primary
+```
+
+`#page-lead` names the signed-in account. The recovery codes page follows a new person's form.
+
+### `no-access`
+
+```
+p#noaccess-account.page-account
+form#noaccess-form.form
+  div.button-row  a#noaccess-back.button   button#noaccess-switch.button.button-primary
+```
+
+`#noaccess-back` returns to the application (`?error=access_denied`); `#noaccess-switch` signs
+the person out of this device and opens the sign-in again. On the profile, when the person
+came from an application, `a#profile-back` leads back to it.
 
 ### `setup-invalid`, `error`, `logged-out`
 

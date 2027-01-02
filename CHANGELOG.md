@@ -6,6 +6,13 @@ Core releases are `vX.Y.Z`; module releases are `<module>-vX.Y.Z` (see [Modules]
 
 Nothing yet.
 
+## 1.3.0
+
+- **A minimum version of a module.** `modules.<name>.minVersion` in `deploy.json` (for example
+  `"1.3.0"`): the core checks it against the installed module and refuses the install or update
+  with "installer modules update <name>" when the module is older. The module does not see the
+  key. Only modules have it.
+
 ## 1.2.1
 
 - **Fewer backups kept.** The backups the installer makes by itself before an update are marked
@@ -288,6 +295,16 @@ The first release.
 ## Modules
 
 - **`database`**: see 1.0.0 below (released with the core's modularization).
+- **`auth` 1.3.0** (`api: 2`, migration `003`; `minVersion` needs installer 1.3.0): **invitations**:
+  `installer auth invite add|list|renew|revoke <client> --email ADDRESS` makes a link a maintainer
+  sends by hand; a new person registers on it, a person with an account signs in and accepts.
+  Nothing exists or is granted until then; for a `listed` application accepting grants the access
+  (`user add --app` does as well). *Cancel* and *no access* return to the application with
+  `?error=access_denied&state=…`; the *No access* page wears the application's look and offers
+  *Use another account*. `POST /api/v1/users/check` tells an application which accounts are gone.
+  `branding.homepage` defaults to the application's address and the profile links back.
+  `user.emailVerified` is in the answers (no mail is sent). An SVG logo may carry its own inline
+  style.
 - **`auth` 1.2.1** (installer 1.2.1 or later for the new rules): the dump made before an update is
   marked automatic and only the newest two stay (`installer auth backup` dumps are never
   deleted); an update removes the images of earlier releases.

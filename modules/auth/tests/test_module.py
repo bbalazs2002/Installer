@@ -497,8 +497,33 @@ class AppTests(Case):
         made = MODULE.provision(self.themed(None, self.FILES))
         outcome = MODULE.apply_release(self.request(record=made.record))
         assert outcome is not None
-        self.assertNotIn("investment", self.service.brands)
-        self.assertNotIn("investment", self.service.brand_files)
+        self.assertEqual(
+            self.service.brands["investment"], {"homepage": "https://invest.example.com"}
+        )
+        self.assertEqual(self.service.brand_files.get("investment", {}), {})
+
+    def test_the_way_back_defaults_to_the_application_address(self) -> None:
+        MODULE.provision(self.request())
+        self.assertEqual(
+            self.service.brands["investment"], {"homepage": "https://invest.example.com"}
+        )
+        for given, expected in (
+            ("/start", "https://invest.example.com/start"),
+            ("https://other.example.com/x", "https://other.example.com/x"),
+        ):
+            MODULE.provision(self.request(section={**SECTION, "branding": {"homepage": given}}))
+            self.assertEqual(self.service.brands["investment"]["homepage"], expected)
+
+    def test_the_homepage_path_is_checked(self) -> None:
+        for bad in ("//evil.example.com", "/a/../b", "/a?b=1", "/a b"):
+            with self.assertRaises(InstallerError):
+                parse_auth_spec({"callbackPath": "/cb", "branding": {"homepage": bad}}, "a")
+        self.assertEqual(
+            parse_auth_spec(
+                {"callbackPath": "/cb", "branding": {"homepage": "/start"}}, "a"
+            ).branding,
+            {"homepage": "/start"},
+        )
 
     def test_a_refused_look_stops_the_hook_and_changes_nothing(self) -> None:
         made = MODULE.provision(self.themed(None, self.FILES))
@@ -642,6 +667,39 @@ class CliTests(Case):
         self.assertEqual(
             self.service.calls[-1], ["user", "reset", "--email", "a@example.com", "--app", "tool"]
         )
+
+    def test_invitations(self) -> None:
+        out = self.run_cli("invite", "add", "tool", "--email", "b@example.com", "--name", "Bela")
+        self.assertIn("https://auth.example.com/invite/b@example.com", out)
+        self.assertIn("Nothing happens until they accept", out)
+        self.assertEqual(
+            self.service.calls[-1],
+            ["invite", "add", "--client", "tool", "--email", "b@example.com", "--name", "Bela"],
+        )
+        self.assertIn("b@example.com  pending", self.run_cli("invite", "list", "tool"))
+        self.assertEqual(self.service.calls[-1], ["invite", "list", "--client", "tool"])
+        self.run_cli("invite", "revoke", "tool", "--email", "b@example.com")
+        self.assertEqual(
+            self.service.calls[-1],
+            ["invite", "revoke", "--client", "tool", "--email", "b@example.com"],
+        )
+        self.assertIn(
+            "/invite/", self.run_cli("invite", "renew", "tool", "--email", "b@example.com")
+        )
+        self.run_cli("user", "add", "--email", "c@example.com", "--name", "Cili")
+        out = self.run_cli("invite", "add", "tool", "--email", "c@example.com")
+        self.assertIn("can already use tool", out)
+        self.assertNotIn("/invite/", out)
+
+    def test_user_add_says_whether_the_access_was_granted(self) -> None:
+        out = self.run_cli(
+            "user", "add", "--email", "d@example.com", "--name", "D", "--app", "listed-app"
+        )
+        self.assertIn("d@example.com may use listed-app", out)
+        out = self.run_cli(
+            "user", "add", "--email", "e@example.com", "--name", "E", "--app", "open-app"
+        )
+        self.assertIn("Nothing was granted for open-app", out)
 
     def test_signout_addresses(self) -> None:
         self.run_cli(

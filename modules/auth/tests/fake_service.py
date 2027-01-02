@@ -43,6 +43,7 @@ class FakeAuthService:
         self.brands: dict[str, dict[str, Any]] = {}
         self.brand_files: dict[str, dict[str, str]] = {}
         self.stdin_seen: list[dict[str, Any]] = []
+        self.invites: list[dict[str, Any]] = []
 
     def __call__(self, record: ExecRecord) -> ExecResult | None:
         if record.args[:2] != ("node", "bin/admin.js"):
@@ -85,9 +86,29 @@ class FakeAuthService:
             return {
                 "ok": True,
                 "user": {"id": "u1", "email": o["email"]},
+                "access": "granted" if o.get("app") == "listed-app" else None,
                 "link": f"https://auth.example.com/setup/{o['email']}",
                 "expiresAt": "2027-01-04T00:00:00Z",
             }
+        if key in {"invite add", "invite renew"}:
+            self.invites.append({"client": o["client"], "email": o["email"], "name": o.get("name")})
+            if o["email"] in self.users and key == "invite add":
+                return {"ok": True, "already": True}
+            return {
+                "ok": True,
+                "already": False,
+                "link": f"https://auth.example.com/invite/{o['email']}",
+                "expiresAt": "2027-01-04T00:00:00Z",
+            }
+        if key == "invite revoke":
+            return {"ok": True}
+        if key == "invite list":
+            rows = [
+                {**i, "status": "pending", "expiresAt": "2027-01-04T00:00:00Z"}
+                for i in self.invites
+                if not o.get("client") or i["client"] == o["client"]
+            ]
+            return {"ok": True, "invitations": rows}
         if key == "user list":
             rows = [
                 {**u, "disabled": False, "locked": False, "ready": True}

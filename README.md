@@ -215,6 +215,7 @@ operations; the difference is only who answers the questions. There is no `--yes
 | `installer auth status [--json]` | the state of the sign-in service (read-only) |
 | `installer auth start\|restart` / `stop --confirm STOP` | control the service |
 | `installer auth user add\|list\|show\|reset\|disable\|enable\|unlock\|delete` | accounts (`add` prints the invite link) |
+| `installer auth invite add\|renew\|revoke\|list CLIENT` | a link (`--email`) a person uses to register for, or accept, an application; nothing is created until it is accepted |
 | `installer auth client add\|list\|show\|rotate\|remove` / `access grant\|revoke` | applications that are not installed by the installer; who may use a `listed` one |
 | `installer auth backup` / `backups` / `restore SET --confirm installer_auth` | dump and restore the service's database |
 | `installer auth config [NAME=VALUE ...]` / `rotate-key --confirm ROTATE` | the settings; the key of the authenticator secrets |
@@ -388,7 +389,9 @@ server); its database (`installer_auth`) is created by the `database` module.
   list and a sample sheet are in [theming](modules/auth/docs/theming.md). An application can also
   sign a person out of the device with `/logout?client_id=…&redirect_uri=…` (see the client
   contract); `installer auth client logout-redirect <client> ADDRESS...` sets the addresses it
-  may send people to.
+  may send people to. A person without access, or who cancels, returns to the application with
+  `?error=access_denied`; `POST /api/v1/users/check` tells an application which of its accounts are
+  gone. See the client contract.
 - **Backups and updates.** `installer auth backup` dumps the database; an update dumps it first.
   `installer auth restore SET --confirm installer_auth` brings a dump back. There is no `rollback`
   command: a failed update puts the old release back on its own.

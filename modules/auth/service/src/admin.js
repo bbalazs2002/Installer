@@ -64,11 +64,52 @@ export class Admin {
   }
 
   async userAdd({ email, name, admin = false, app = null }) {
-    const made = await this.auth.createUser({ email, name, isAdmin: admin, clientId: await this.#app(app) });
+    const clientId = await this.#app(app);
+    const made = await this.auth.createUser({ email, name, isAdmin: admin, clientId });
+    // An account made for an application that lists its people gets the access as well; for an
+    // open one there is nothing to grant.
+    let access = null;
+    if (clientId) {
+      const client = await this.#client(clientId);
+      access = client.access === 'listed' ? 'granted' : 'open';
+      if (access === 'granted') {
+        await this.pool.query('INSERT INTO client_access (client_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [clientId, made.user.id]);
+      }
+    }
     return {
       user: { id: made.user.id, email: made.user.email },
       link: made.link,
       expiresAt: iso(made.expiresAt),
+      access,
+    };
+  }
+
+  // --------------------------------------------------------------------------- invitations
+
+  async inviteAdd({ client, email, name = null }) {
+    const made = await this.auth.createInvitation({ clientId: (await this.#client(client)).id, email, name });
+    return made.already
+      ? { already: true }
+      : { already: false, link: made.link, expiresAt: iso(made.expiresAt) };
+  }
+
+  async inviteRenew({ client, email, name = null }) {
+    const made = await this.auth.createInvitation({ clientId: (await this.#client(client)).id, email, name, renew: true });
+    return made.already
+      ? { already: true }
+      : { already: false, link: made.link, expiresAt: iso(made.expiresAt) };
+  }
+
+  async inviteRevoke({ client, email }) {
+    await this.auth.revokeInvitation({ clientId: (await this.#client(client)).id, email });
+    return {};
+  }
+
+  async inviteList({ client = null }) {
+    if (client) await this.#client(client);
+    const rows = await this.auth.listInvitations(client);
+    return {
+      invitations: rows.map((r) => ({ ...r, createdAt: iso(r.createdAt), expiresAt: iso(r.expiresAt) })),
     };
   }
 
@@ -167,6 +208,13 @@ export class Admin {
       await db.query(
         `UPDATE app_sessions SET revoked_at = $2, revoke_reason = 'user_deleted'
           WHERE user_id = $1 AND revoked_at IS NULL`,
+        [user.id, this.auth.now()],
+      );
+      // The applications may still ask what became of the account: keep its id, nothing else.
+      await db.query(
+        `INSERT INTO gone_links (client_id, user_id, reason, at)
+         SELECT client_id, user_id, 'deleted', $2 FROM links WHERE user_id = $1
+         ON CONFLICT (client_id, user_id) DO UPDATE SET reason = 'deleted', at = EXCLUDED.at`,
         [user.id, this.auth.now()],
       );
       await db.query('DELETE FROM users WHERE id = $1', [user.id]);

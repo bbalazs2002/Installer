@@ -286,7 +286,7 @@ describe('authorize and token', { skip }, () => {
     assert.ok(token.sid);
     assert.equal(token.user.email, 'flow1@example.test');
     assert.equal(token.checkAfter, 60);
-    assert.deepEqual(Object.keys(token.user).sort(), ['email', 'id', 'name']);
+    assert.deepEqual(Object.keys(token.user).sort(), ['email', 'emailVerified', 'id', 'name']);
   });
 
   test('a wrong verifier, a wrong redirect and an expired code are refused', async () => {
