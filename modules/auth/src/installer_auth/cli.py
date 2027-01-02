@@ -15,7 +15,6 @@ from installer.modulecontract import ModuleContext, ModuleError
 
 from .config import DB_NAME, SETTINGS
 from .service import AuthService
-from .theme import read_theme
 
 EMAIL = ["--email"]
 
@@ -111,28 +110,6 @@ def register(subparsers: Any) -> None:
     )
     clogout.add_argument("id")
     clogout.add_argument("addresses", nargs="*", metavar="ADDRESS", help="none removes them all")
-    cbrand = client.add_parser(
-        "brand", help="the look of an application's sign-in and registration pages"
-    )
-    cbrand.add_argument("id")
-    cbrand.add_argument(
-        "--dir",
-        metavar="FOLDER",
-        help="a folder with style.css and the files it uses (replaces all)",
-    )
-    cbrand.add_argument(
-        "--logo", metavar="FILE", help="the logo: a file of the folder, e.g. logo.svg"
-    )
-    cbrand.add_argument(
-        "--base", choices=("default", "none"), help="none: the style sheet replaces the default one"
-    )
-    cbrand.add_argument("--tagline-en", metavar="TEXT")
-    cbrand.add_argument("--tagline-hu", metavar="TEXT")
-    cbrand.add_argument("--default-language", choices=("en", "hu"))
-    cbrand.add_argument("--homepage", metavar="ADDRESS", help="where the registration leads to")
-    cbrand.add_argument("--show", action="store_true", help="show what is set")
-    cbrand.add_argument("--check", action="store_true", help="only check, store nothing")
-    cbrand.add_argument("--reset", action="store_true", help="remove the look (the default one)")
     crot = client.add_parser("rotate", help="a new secret for a client")
     crot.add_argument("id")
     _secret_options(crot)
@@ -331,8 +308,6 @@ def _client(service: AuthService, action: str, args: argparse.Namespace) -> None
         addresses = [x for a in args.addresses for x in ("--logout-redirect", a)]
         service.admin("client", "logout-set", "--id", args.id, *addresses)
         print(f"The sign-out addresses of {args.id}: {', '.join(args.addresses) or '(none)'}")
-    elif action == "brand":
-        _brand(service, args)
     elif action == "rotate":
         _deliver(args, service.admin("client", "rotate", "--id", args.id))
     elif action == "list":
@@ -350,49 +325,6 @@ def _client(service: AuthService, action: str, args: argparse.Namespace) -> None
     else:
         service.admin("client", "remove", "--id", args.id)
         print(f"The client {args.id} and its links were removed.")
-
-
-def _brand(service: AuthService, args: argparse.Namespace) -> None:
-    """``installer auth client brand``: show, check, set or reset a look."""
-    if args.reset:
-        service.admin("client", "brand-reset", "--id", args.id)
-        print(f"The look of {args.id} was removed; its pages are the default ones again.")
-        return
-    meta: dict[str, Any] = {}
-    if args.logo:
-        meta["logo"] = args.logo
-    if args.base:
-        meta["base"] = args.base
-    tagline = {
-        lang: text for lang, text in (("en", args.tagline_en), ("hu", args.tagline_hu)) if text
-    }
-    if tagline:
-        meta["tagline"] = tagline
-    if args.default_language:
-        meta["defaultLanguage"] = args.default_language
-    if args.homepage:
-        meta["homepage"] = args.homepage
-    if args.show or not (args.dir or meta):
-        print(
-            json.dumps(
-                service.admin("client", "brand-show", "--id", args.id)["brand"],
-                indent=2,
-                ensure_ascii=False,
-            )
-        )
-        return
-    work: dict[str, Any] = {"meta": meta}
-    if args.dir:
-        work["files"] = read_theme(Path(args.dir))
-        work["replaceFiles"] = True
-    if args.check:
-        checked = service.admin("client", "brand-check", stdin=work)
-        print(f"Fine: {checked['files']} file(s), {checked['bytes']} bytes. Nothing was stored.")
-        return
-    made = service.admin("client", "brand-set", "--id", args.id, stdin=work)["brand"]
-    print(
-        f"The look of {args.id} is set (version {made['version']}, {len(made['files'])} file(s))."
-    )
 
 
 def _config(service: AuthService, assignments: list[str]) -> None:

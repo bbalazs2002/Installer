@@ -380,9 +380,10 @@ server); its database (`installer_auth`) is created by the `database` module.
   `--secret-file PATH [--secret-owner USER]` into a file of mode 600; changing the owner needs
   root, otherwise the command says which `sudo chown` to run).
 - **Look of an application.** The sign-in and registration pages of an application can wear its
-  own style sheet, logo and fonts: `installer auth client brand <client> --dir FOLDER --logo
-  logo.svg` (also `--check`, `--show`, `--reset`, `--base none`, `--tagline-en/-hu`,
-  `--default-language`, `--homepage`). The pages are English, with a switch to Hungarian; an
+  own style sheet, logo and fonts. The application's release carries them (an archive named in
+  `modules.auth.branding.theme` of `deploy.json`, built by the application's own release
+  process); the installer applies them on every install and update, so the application is the
+  only source and there is no manual command. Needs installer 1.2.0 or later. The pages are English, with a switch to Hungarian; an
   application may make Hungarian its default. `installer auth user add --app <client>` makes an
   invite whose registration pages wear that application's look. The ids and classes, the page
   list and a sample sheet are in [theming](modules/auth/docs/theming.md). An application can also

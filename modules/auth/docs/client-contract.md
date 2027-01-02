@@ -21,9 +21,10 @@ rest over HTTP. The flow is OAuth 2.0 authorization code with PKCE (S256), made 
 
 `logoutPath` (default `/`) is where the service may send people back after a sign-out the
 application started (step 5). `branding` is optional: `tagline` (per language, `en` and `hu`),
-`defaultLanguage` (`en` or `hu`) and `homepage` are applied when the application is installed;
-the style sheet and the logo are set with `installer auth client brand` (see
-[theming](theming.md)).
+`defaultLanguage` (`en` or `hu`) and `homepage`, and `theme`, the name of an archive the
+application's release carries (`.tar.gz` with the style sheet, the logo and the fonts), with
+`logo` and `base`. They are applied every time the application is installed or updated, so the
+release is the only source of the look (see [theming](theming.md)). It needs installer 1.2.0.
 
 `access: "listed"` lets only the accounts a maintainer lists (`installer auth access grant`) use
 the application. `env` may rename the variables: `{"clientId": "MY_CLIENT_ID"}`.

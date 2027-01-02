@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from installer.fsutil import atomic_write_text
 from installer.modulecontract import ModuleError
-from installer.validators import is_env_name
+from installer.validators import is_asset_name, is_env_name
 
 CONTAINER = "installer-auth"
 PROJECT = "installer-auth"
@@ -44,9 +44,9 @@ ENV_KEYS = {
     "redirectUri": "AUTH_REDIRECT_URI",
 }
 _AUTH_KEYS = {"required", "description", "callbackPath", "logoutPath", "access", "env", "branding"}
-# What ``modules.auth.branding`` of ``deploy.json`` may say. The files of a look (style sheet, logo)
-# are not here: they are given with ``installer auth client brand`` (see docs/theming.md).
-_BRANDING_KEYS = {"tagline", "defaultLanguage", "homepage"}
+# What ``modules.auth.branding`` of ``deploy.json`` may say (see docs/theming.md). ``theme`` names
+# a release file of the application (a .tar.gz with the style sheet, the logo and the fonts).
+_BRANDING_KEYS = {"theme", "logo", "base", "tagline", "defaultLanguage", "homepage"}
 BRAND_LANGUAGES = ("en", "hu")
 
 # Settings a maintainer may change (``installer auth config set``): name -> (check, meaning).
@@ -83,7 +83,8 @@ class AuthSpec:
     access: str
     names: Mapping[str, str] = field(default_factory=lambda: dict(ENV_KEYS))
     logout_path: str = "/"
-    branding: Mapping[str, Any] = field(default_factory=dict)
+    branding: Mapping[str, Any] = field(default_factory=dict)  # the settings, without ``theme``
+    theme: str | None = None  # the release file with the look's files
 
     def name(self, key: str) -> str:
         return self.names[key]
@@ -100,6 +101,11 @@ class AuthSpec:
     @property
     def has_app_data(self) -> bool:
         return False
+
+    @property
+    def asset_names(self) -> tuple[str, ...]:
+        """The release files the module needs (the core downloads and checks them)."""
+        return (self.theme,) if self.theme else ()
 
     @property
     def editable_env_names(self) -> frozenset[str]:
@@ -134,13 +140,16 @@ def parse_auth_spec(raw: Mapping[str, Any], app: str) -> AuthSpec:
     logout_path = raw.get("logoutPath", "/")
     if not isinstance(logout_path, str) or not re.match(r"^/[A-Za-z0-9._~/%-]*$", logout_path):
         raise ModuleError("modules.auth.logoutPath must be a path like / or /signed-out.")
+    branding = parse_branding(raw.get("branding", {}))
+    theme = branding.pop("theme", None)
     return AuthSpec(
+        theme=theme,
         description=description,
         callback_path=path,
         access=access,
         names=names,
         logout_path=logout_path,
-        branding=parse_branding(raw.get("branding", {})),
+        branding=branding,
     )
 
 
@@ -150,15 +159,26 @@ def parse_branding(raw: Any) -> dict[str, Any]:
         raise ModuleError("modules.auth.branding must be an object.")
     unknown = sorted(set(raw) - _BRANDING_KEYS)
     if unknown:
-        hint = (
-            " The style sheet and the logo are given with: installer auth client brand"
-            if {"dir", "logo", "base", "css"} & set(unknown)
-            else ""
-        )
-        raise ModuleError(
-            "modules.auth.branding: unknown field(s): " + ", ".join(unknown) + "." + hint
-        )
+        raise ModuleError("modules.auth.branding: unknown field(s): " + ", ".join(unknown) + ".")
     out: dict[str, Any] = {}
+    if "theme" in raw:
+        theme = raw["theme"]
+        if not isinstance(theme, str) or not is_asset_name(theme) or not theme.endswith(".tar.gz"):
+            raise ModuleError(
+                "modules.auth.branding.theme must be the name of a .tar.gz release file."
+            )
+        out["theme"] = theme
+    if "logo" in raw:
+        logo = raw["logo"]
+        if not isinstance(logo, str) or not logo or logo.startswith("/") or ".." in logo:
+            raise ModuleError("modules.auth.branding.logo must be a path inside the archive.")
+        out["logo"] = logo
+    if "base" in raw:
+        if raw["base"] not in {"default", "none"}:
+            raise ModuleError("modules.auth.branding.base must be 'default' or 'none'.")
+        out["base"] = raw["base"]
+    if ({"logo", "base"} & set(out)) and "theme" not in out:
+        raise ModuleError("modules.auth.branding: logo and base need a theme archive.")
     if "tagline" in raw:
         tagline = raw["tagline"]
         if not isinstance(tagline, dict) or not set(tagline) <= set(BRAND_LANGUAGES):

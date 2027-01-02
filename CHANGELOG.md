@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **`auth` 1.2.0** (needs installer 1.2.0, `api: 2`): the look of an application comes from its
+  release. `modules.auth.branding.theme` names a `.tar.gz` release file with the style sheet, the
+  logo and the fonts; the module reads it in memory (nothing is extracted; paths, links, sizes are
+  checked) and sets the look on every install and update, and registers the client again (its
+  secret stays), which also gives applications installed before 1.1.0 their sign-out address. A
+  release without `theme` leaves the pages default. **Removed:** `installer auth client brand`
+  (released in 1.1.0), the application is the only source of its look.
 - **Core 1.2.0: release files for modules.** A module can name release files of an application
   that it needs (`asset_names` in its parsed `modules.<name>` section); the core downloads and
   verifies them after the plan is confirmed, keeps them in `releases/<version>/modules/<module>/`

@@ -355,9 +355,123 @@ class AppTests(Case):
         ):
             with self.assertRaises(ModuleError, msg=str(bad)):
                 parse_auth_spec({"callbackPath": "/cb", **bad}, "a")
-        with self.assertRaises(ModuleError) as caught:
-            parse_auth_spec({"callbackPath": "/cb", "branding": {"dir": "theme"}}, "a")
-        self.assertIn("installer auth client brand", str(caught.exception))
+
+    def test_parse_config_of_the_theme(self) -> None:
+        spec = parse_auth_spec(
+            {
+                "callbackPath": "/cb",
+                "branding": {"theme": "auth-theme.tar.gz", "logo": "logo.svg", "base": "none"},
+            },
+            "a",
+        )
+        self.assertEqual(spec.asset_names, ("auth-theme.tar.gz",))
+        self.assertEqual(dict(spec.branding), {"logo": "logo.svg", "base": "none"})
+        self.assertEqual(parse_auth_spec({"callbackPath": "/cb"}, "a").asset_names, ())
+        for bad in (
+            {"theme": "x.zip"},
+            {"theme": "../x.tar.gz"},
+            {"theme": 3},
+            {"logo": "logo.svg"},  # without an archive
+            {"base": "none"},
+            {"theme": "t.tar.gz", "logo": "/etc/passwd"},
+            {"theme": "t.tar.gz", "logo": "../x.svg"},
+            {"theme": "t.tar.gz", "base": "other"},
+        ):
+            with self.assertRaises(ModuleError, msg=str(bad)):
+                parse_auth_spec({"callbackPath": "/cb", "branding": bad}, "a")
+
+    # ---------------------------------------------------------------- the look of a release
+
+    def theme_file(self, files: dict[str, bytes], name: str = "auth-theme.tar.gz") -> Path:
+        import io
+        import tarfile
+
+        path = self.root / name
+        with tarfile.open(path, "w:gz") as tar:
+            for entry, content in files.items():
+                info = tarfile.TarInfo("./" + entry)
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+        return path
+
+    def themed(
+        self, record: dict | None, files: dict[str, bytes], **branding: object
+    ) -> AppRequest:
+        section = {
+            **SECTION,
+            "branding": {"theme": "auth-theme.tar.gz", "logo": "logo.svg", **branding},
+        }
+        ctx = self.ctx(name="auth")
+        config = MODULE.parse_config(section, "investment")
+        path = self.theme_file(files)
+        return AppRequest(ctx, "investment", config, record, {"auth-theme.tar.gz": path})
+
+    FILES = {"style.css": b"body{}", "logo.svg": b"<svg/>"}
+
+    def test_provision_sets_the_look_from_the_archive(self) -> None:
+        made = MODULE.provision(self.themed(None, self.FILES))
+        self.assertEqual(sorted(self.service.brand_files["investment"]), ["logo.svg", "style.css"])
+        self.assertEqual(self.service.brands["investment"]["logo"], "logo.svg")
+        self.assertTrue(made.record["brandSha256"])
+        self.assertIn(
+            "look", " ".join(MODULE.describe(self.themed(None, self.FILES).config, new=True))
+        )
+
+    def test_apply_release_registers_again_without_a_new_secret(self) -> None:
+        made = MODULE.provision(self.request())
+        self.service.calls.clear()
+        outcome = MODULE.apply_release(self.request(record=made.record))
+        assert outcome is not None
+        upsert = [c for c in self.service.calls if c[:2] == ["client", "upsert"]]
+        self.assertEqual(len(upsert), 1)
+        self.assertNotIn("--new-secret", upsert[0])
+        self.assertIn("https://invest.example.com/", upsert[0])  # the sign-out address
+        self.assertEqual(outcome.record["clientId"], "investment")
+        self.assertEqual(outcome.env, {})
+
+    def test_apply_release_sends_the_look_once(self) -> None:
+        made = MODULE.provision(self.themed(None, self.FILES))
+        self.service.stdin_seen.clear()
+        same = MODULE.apply_release(self.themed(made.record, self.FILES))
+        assert same is not None
+        self.assertEqual(self.service.stdin_seen, [])  # nothing changed, nothing sent
+        self.assertEqual(same.record["brandSha256"], made.record["brandSha256"])
+        newer = MODULE.apply_release(
+            self.themed(same.record, {**self.FILES, "style.css": b"body{color:red}"})
+        )
+        assert newer is not None
+        self.assertNotEqual(newer.record["brandSha256"], made.record["brandSha256"])
+        self.assertEqual(
+            self.service.brand_files["investment"]["style.css"],
+            __import__("base64").b64encode(b"body{color:red}").decode(),
+        )
+        # A changed setting counts as a change as well.
+        again = MODULE.apply_release(
+            self.themed(newer.record, {**self.FILES, "style.css": b"body{color:red}"}, base="none")
+        )
+        assert again is not None
+        self.assertNotEqual(again.record["brandSha256"], newer.record["brandSha256"])
+
+    def test_a_release_without_a_theme_removes_the_look(self) -> None:
+        made = MODULE.provision(self.themed(None, self.FILES))
+        outcome = MODULE.apply_release(self.request(record=made.record))
+        assert outcome is not None
+        self.assertNotIn("investment", self.service.brands)
+        self.assertNotIn("investment", self.service.brand_files)
+
+    def test_a_refused_look_stops_the_hook_and_changes_nothing(self) -> None:
+        made = MODULE.provision(self.themed(None, self.FILES))
+        before = dict(self.service.brand_files["investment"])
+        with self.assertRaises(ModuleError):
+            MODULE.apply_release(self.themed(made.record, {"logo.svg": b"<svg/>"}))  # no style.css
+        self.assertEqual(self.service.brand_files["investment"], before)
+
+    def test_apply_release_needs_the_release_file(self) -> None:
+        made = MODULE.provision(self.themed(None, self.FILES))
+        ctx = self.ctx(name="auth")
+        config = self.themed(None, self.FILES).config
+        with self.assertRaises(ModuleError):
+            MODULE.apply_release(AppRequest(ctx, "investment", config, made.record))
 
     def test_provision_again_issues_a_new_secret(self) -> None:
         first = MODULE.provision(self.request())
@@ -503,44 +617,6 @@ class CliTests(Case):
         self.assertEqual(self.service.clients["tool"]["logout"], ["https://t.example.com/new"])
         self.run_cli("client", "logout-redirect", "tool")
         self.assertEqual(self.service.clients["tool"]["logout"], [])
-
-    def test_client_brand(self) -> None:
-        self.run_cli(
-            "client", "add", "tool", "--display", "Tool", "--redirect", "https://t.example.com/cb"
-        )
-        theme = self.root / "theme"
-        (theme / "fonts").mkdir(parents=True)
-        (theme / "style.css").write_text("body { color: red; }")
-        (theme / "logo.svg").write_text("<svg></svg>")
-        (theme / "fonts" / "a.woff2").write_bytes(b"wOF2....")
-        (theme / ".hidden").write_text("no")
-        out = self.run_cli(
-            "client", "brand", "tool", "--dir", str(theme), "--logo", "logo.svg", "--base", "none",
-            "--tagline-en", "Hello", "--tagline-hu", "Szia", "--default-language", "hu",
-            "--homepage", "https://t.example.com",
-        )  # fmt: skip
-        self.assertIn("is set", out)
-        sent = self.service.stdin_seen[-1]
-        self.assertEqual(sorted(sent["files"]), ["fonts/a.woff2", "logo.svg", "style.css"])
-        self.assertTrue(sent["replaceFiles"])
-        self.assertEqual(
-            sent["meta"],
-            {"logo": "logo.svg", "base": "none", "tagline": {"en": "Hello", "hu": "Szia"},
-             "defaultLanguage": "hu", "homepage": "https://t.example.com"},
-        )  # fmt: skip
-        # Settings alone keep the files.
-        self.run_cli("client", "brand", "tool", "--default-language", "en")
-        self.assertFalse(self.service.stdin_seen[-1].get("replaceFiles"))
-        self.assertNotIn("files", self.service.stdin_seen[-1])
-        self.assertIn("style.css", self.run_cli("client", "brand", "tool"))
-        self.assertIn(
-            "Nothing was stored",
-            self.run_cli("client", "brand", "tool", "--dir", str(theme), "--check"),
-        )
-        self.run_cli("client", "brand", "tool", "--reset")
-        self.assertNotIn("tool", self.service.brands)
-        with self.assertRaises(ModuleError):
-            self.run_cli("client", "brand", "tool", "--dir", str(self.root / "missing"))
 
     def test_client_add_prints_the_secret_once(self) -> None:
         out = self.run_cli(

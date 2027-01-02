@@ -45,28 +45,39 @@ auth-theme/
   background.jpg
 ```
 
-Set it with `installer auth client brand <client> --dir auth-theme --logo logo.svg`. Every file
+The application's release process packs it (`tar -czf auth-theme.tar.gz -C auth-theme .`), adds
+the archive to the release's assets and to `SHA256SUMS`, and `deploy.json` names it:
+
+```json
+"modules": { "auth": { "required": true, "callbackPath": "/auth/callback",
+  "branding": { "theme": "auth-theme.tar.gz", "logo": "logo.svg", "base": "none" } } }
+```
+
+The installer (1.2.0 or later) downloads and checks the archive and gives it to the auth module,
+which reads it in memory (nothing is extracted) and sets the look on every install and update;
+a release without `theme` leaves the pages default. Every file
 reaches the page as `/brand/<client>/<path>`, so the sheet uses ordinary relative addresses:
-`url(fonts/app.woff2)`. The folder replaces all earlier files; hidden files (a name that starts
-with a dot) are left out and a link is refused. Limits: 64 files, 512 KB each, 2 MB together.
+`url(fonts/app.woff2)`. The archive replaces all earlier files; hidden files (a name that starts
+with a dot) are left out; absolute and `..` paths and links are refused. Limits: 64 files,
+512 KB each, 2 MB together (unpacked), and the archive itself at most 32 MiB.
 
 The service checks every file by its first bytes, not by its name. `.js`, `.html` and other types
 are refused, and so is an SVG with a `<script>`, a `<foreignObject>`, an event handler or a
-`javascript:` address. Use `--check` to try a folder without storing it, `--show` to see what is
-set, `--reset` to go back to the default look.
+`javascript:` address. An archive the service refuses stops the application's update before it is switched, with the
+reason.
 
-More settings (`installer auth client brand <client> ...`, or in `deploy.json`):
+More settings (in the `branding` part of `deploy.json`):
 
 | Option | Meaning |
 |---|---|
-| `--logo FILE` | the logo, a file of the folder; shown in `#brand-logo` |
-| `--base none` | the application's sheet **replaces** the default one (default: `default`, the sheets are stacked) |
-| `--tagline-en TEXT`, `--tagline-hu TEXT` | a line under the name, at most 120 characters, per language |
-| `--default-language en\|hu` | the language of the pages for a visitor who has not chosen one (default: English) |
-| `--homepage ADDRESS` | where the registration's last page leads (default: `/login`) |
+| `logo` | the logo, a file of the archive; shown in `#brand-logo` |
+| `base: "none"` | the application's sheet **replaces** the default one (default: `default`, the sheets are stacked) |
+| `tagline: {"en": …, "hu": …}` | a line under the name, at most 120 characters, per language |
+| `defaultLanguage` (`en` or `hu`) | the language of the pages for a visitor who has not chosen one (default: English) |
+| `homepage` | where the registration's last page leads (default: `/login`) |
 
-The look of an application lives in the service's database: updating the application does not
-change it, and `installer auth backup` saves it.
+The look of an application lives in the service's database, and `installer auth backup` saves
+it. Clients registered by hand (`installer auth client add`) have no look of their own.
 
 ## What protects the pages
 
