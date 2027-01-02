@@ -31,6 +31,7 @@ describe('languages', () => {
       'invalid_grant',
       'Invalid JSON.',
       'There is no such client.',
+      'There is no such account.',
       // What the maintainer's commands (and the JSON API) answer; no visitor sees them.
       'The name is too long.',
       'The e-mail address is not valid.',

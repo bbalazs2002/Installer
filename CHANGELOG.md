@@ -295,6 +295,13 @@ The first release.
 ## Modules
 
 - **`database`**: see 1.0.0 below (released with the core's modularization).
+- **`auth` 1.4.0**: deleting an account. A person can delete their own account on the profile page
+  (they type their e-mail address and confirm with the password and a code); the menu has
+  *Delete an account* for the maintainer (the address is typed there as well; `installer auth user
+  delete` stays). Both remove the devices, the links and the sessions, keep only the id for the
+  applications (`users/check` answers `deleted`), and refuse to delete the last administrator.
+  **Fixed:** the profile's confirmation field took only recovery codes; a code from the
+  authenticator app is accepted again (password, e-mail, recovery codes).
 - **`auth` 1.3.2**: `installer auth invite add` (and the menu entry) for an address that already has
   an account waited until the command timed out; it answers now. The maintainer tool works on a
   single database connection, and a check inside the invitation used another one. The tests now run

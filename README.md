@@ -214,7 +214,7 @@ operations; the difference is only who answers the questions. There is no `--yes
 | `installer database viewer-password [--rotate]` | print (or renew) the password of the outside login |
 | `installer auth status [--json]` | the state of the sign-in service (read-only) |
 | `installer auth start\|restart` / `stop --confirm STOP` | control the service |
-| `installer auth user add\|list\|show\|reset\|disable\|enable\|unlock\|delete` | accounts (`add` prints the invite link) |
+| `installer auth user add\|list\|show\|reset\|disable\|enable\|unlock\|delete` | accounts (`add` prints the invite link; `delete` cannot remove the last administrator; a person can also delete their own account on the profile page) |
 | `installer auth invite add\|renew\|revoke\|list CLIENT` | a link (`--email`) a person uses to register for, or accept, an application; nothing is created until it is accepted |
 | `installer auth client add\|list\|show\|rotate\|remove` / `access grant\|revoke` | applications that are not installed by the installer; who may use a `listed` one |
 | `installer auth backup` / `backups` / `restore SET --confirm installer_auth` | dump and restore the service's database |

@@ -204,22 +204,7 @@ export class Admin {
 
   async userDelete({ email }) {
     const user = await this.#user(email);
-    await transaction(this.pool, async (db) => {
-      await db.query(
-        `UPDATE app_sessions SET revoked_at = $2, revoke_reason = 'user_deleted'
-          WHERE user_id = $1 AND revoked_at IS NULL`,
-        [user.id, this.auth.now()],
-      );
-      // The applications may still ask what became of the account: keep its id, nothing else.
-      await db.query(
-        `INSERT INTO gone_links (client_id, user_id, reason, at)
-         SELECT client_id, user_id, 'deleted', $2 FROM links WHERE user_id = $1
-         ON CONFLICT (client_id, user_id) DO UPDATE SET reason = 'deleted', at = EXCLUDED.at`,
-        [user.id, this.auth.now()],
-      );
-      await db.query('DELETE FROM users WHERE id = $1', [user.id]);
-      await db.query('UPDATE events SET user_id = NULL WHERE user_id = $1', [user.id]);
-    });
+    await this.auth.deleteUser(user.id);
     return {};
   }
 

@@ -115,6 +115,9 @@ class FakeAuthService:
                 for u in self.users.values()
             ]
             return {"ok": True, "users": rows}
+        if key == "user delete":
+            self.users.pop(o["email"])
+            return {"ok": True}
         if key.startswith("user "):
             return {
                 "ok": True,

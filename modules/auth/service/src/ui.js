@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AuthError } from './auth.js';
+import { AuthError, normalizeEmail } from './auth.js';
 import {
   Csrf,
   HttpError,
@@ -523,6 +523,16 @@ export function createUi({ auth, config }) {
         },
         'The password was changed.',
       ),
+    'POST /profile/delete': (ctx) =>
+      profileAction(ctx, async (b) => {
+        const user = await auth.getUser(ctx.device.user_id);
+        if (normalizeEmail(b.confirm_email ?? '') !== user.email) {
+          throw new AuthError('The e-mail address does not match.', 'bad_confirm');
+        }
+        await reauth(ctx, b);
+        await auth.deleteUser(user.id);
+        return clearSession(html(pages.accountDeletedPage({ view: ctx.view })));
+      }),
     'POST /profile/recovery': (ctx) =>
       profileAction(ctx, async (b) => {
         await reauth(ctx, b);

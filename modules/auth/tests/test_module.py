@@ -646,6 +646,19 @@ class CliTests(Case):
         self.assertIn("stopped", out)
         self.assertIn(("compose_stop", ("installer-auth",)), self.docker.calls)
 
+    def test_the_menu_deletes_an_account_only_after_the_address_is_typed(self) -> None:
+        from installer_auth import flows
+
+        self.install()
+        self.run_cli("user", "add", "--email", "a@example.com", "--name", "Anna")
+        self.ui.push("a@example.com", "wrong@example.com")
+        flows._delete_user(self.ctx(interactive=True))
+        self.assertIn("a@example.com", self.service.users)
+        self.ui.push("a@example.com", "A@Example.com")
+        flows._delete_user(self.ctx(interactive=True))
+        self.assertNotIn("a@example.com", self.service.users)
+        self.assertEqual(self.service.calls[-1], ["user", "delete", "--email", "a@example.com"])
+
     def test_user_commands(self) -> None:
         out = self.run_cli("user", "add", "--email", "a@example.com", "--name", "Anna", "--admin")
         self.assertIn("https://auth.example.com/setup/a@example.com", out)

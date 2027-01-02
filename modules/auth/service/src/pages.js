@@ -333,6 +333,8 @@ export function profilePage({ view, csrf, data, notice: note = '', error: proble
 <section class="card"><h2>${h(t('Authenticator app and recovery codes'))}</h2><p>${h(t('Recovery codes left: {n}.', { n: recoveryLeft }))}</p>
 <p><a class="button" href="/profile/totp">${h(t('Change phone'))}</a></p>
 <form method="post" action="/profile/recovery">${csrfField(csrf)}${reauth}<button type="submit" class="button">${h(t('Get new recovery codes'))}</button></form></section>
+<section class="card" id="profile-delete"><h2>${h(t('Delete the account'))}</h2><p>${h(t('This removes your account, your devices and every connection to an application. It cannot be undone.'))}</p>
+<form method="post" action="/profile/delete">${csrfField(csrf)}${input(t('Type your e-mail address to confirm'), `type="email" name="confirm_email" required autocomplete="off" placeholder="${h(user.email)}"`)}${reauth}<button type="submit" class="button button-danger">${h(t('Delete my account'))}</button></form></section>
 <section class="card"><h2>${h(t('Recent events'))}</h2><table><tbody>${eventRows}</tbody></table></section>`,
   });
 }
@@ -363,6 +365,16 @@ export function newCodesPage({ view, codes }) {
     title: t('New recovery codes'),
     lead: t('The old ones are void. Save these; you will not see them again.'),
     body: `<ul class="codes">${codes.map((c) => `<li class="code-item"><code class="code">${h(c)}</code></li>`).join('')}</ul><p><a href="/profile">${h(t('Back to the account'))}</a></p>`,
+  });
+}
+
+export function accountDeletedPage({ view }) {
+  const { t } = view;
+  return layout(view, {
+    page: 'account-deleted',
+    title: t('Your account was deleted'),
+    lead: t('Your account and its connections are gone.'),
+    body: `<p><a id="deleted-home" class="button" href="/login">${h(t('Sign in'))}</a></p>`,
   });
 }
 
