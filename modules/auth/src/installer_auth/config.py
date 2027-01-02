@@ -24,6 +24,7 @@ DEFAULT_SUBNET = "172.29.90.0/24"
 DB_NAME = "installer_auth"
 DB_USER = "installer_auth"
 IMAGE_FILE = "auth-image.tar.gz"
+BACKUPS_KEEP = 2  # automatic (before an update) dumps of the service that stay
 
 # The database module is asked for the service's database as any application would ask.
 DATABASE_SECTION: dict[str, Any] = {

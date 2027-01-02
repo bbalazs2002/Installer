@@ -25,13 +25,14 @@ DEFAULT_MAIN_SERVICE = "app"
 SERVICE_HEALTH_MODES = ("docker", "none")
 _RESERVED_ASSETS = frozenset({"deploy.json", "SHA256SUMS"})
 DEFAULT_KEEP = 3
+DEFAULT_BACKUPS_KEEP = 2  # automatic (pre-update) backups kept per series
 MAX_IMAGES = 8
 GROUPS = ("basic", "advanced")
 BASE_PATH_ENV = "BASE_PATH"  # the variable the ``{basePath}`` placeholder of proxy.snippet reads
 
 _ROOT_KEYS = {
     "schemaVersion", "name", "displayName", "image", "compose", "port", "health",
-    "database", "modules", "migrations", "env", "proxy", "postInstall", "keep", "volumes",
+    "database", "modules", "migrations", "env", "proxy", "postInstall", "keep", "volumes", "backups",
     "images", "services", "mainService",
 }  # fmt: skip
 _V2_ONLY_KEYS = ("images", "services", "mainService")
@@ -141,6 +142,7 @@ class Manifest:
     proxy_snippet: str = ""
     post_install: tuple[str, ...] = ()
     keep: int = DEFAULT_KEEP
+    backups_keep: int = DEFAULT_BACKUPS_KEEP
     volumes: tuple[VolumeSpec, ...] = ()
     # Every image of the release; ``image_name`` is the name of the first one.
     images: tuple[ImageSpec, ...] = ()
@@ -586,6 +588,13 @@ def parse_manifest(data: Any) -> Manifest:
     )
 
     keep = reader.integer(root.get("keep", DEFAULT_KEEP), "keep", minimum=1, maximum=100)
+    backups_keep = DEFAULT_BACKUPS_KEEP
+    if "backups" in root:
+        backups = reader.obj(root["backups"], "backups")
+        reader.known(backups, {"keep"}, "backups")
+        backups_keep = reader.integer(
+            backups.get("keep", DEFAULT_BACKUPS_KEEP), "backups.keep", minimum=1, maximum=100
+        )
     volumes = _parse_volumes(reader, root)
 
     if "{basePath}" in proxy_snippet and BASE_PATH_ENV not in seen:
@@ -612,6 +621,7 @@ def parse_manifest(data: Any) -> Manifest:
         proxy_snippet=proxy_snippet,
         post_install=post_install,
         keep=keep,
+        backups_keep=backups_keep,
         volumes=volumes,
         images=images,
         main_service=main_service,

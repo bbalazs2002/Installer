@@ -31,6 +31,7 @@ from installer.versions import Version
 from installer_auth import MODULE
 from installer_auth import cli as auth_cli
 from installer_auth.config import AuthState, parse_auth_spec
+from installer_auth.service import AuthService
 
 from .fake_service import FakeAuthService
 
@@ -196,6 +197,46 @@ class UpdateRemoveTests(Case):
         self.assertTrue(any(c.startswith("backup:1.0.0") for c in self.database.calls))
         self.assertEqual(self.state().image, "installer-auth:1.1.0")
         self.assertIn("installer-auth:1.1.0", (self.directory / "docker-compose.yml").read_text())
+
+    def test_an_update_marks_its_dump_keeps_the_newest_and_spares_the_others(self) -> None:
+        self.install()
+        backups = self.directory / "backups"
+        backups.mkdir(exist_ok=True)
+        for name in (
+            "investment-0.9.0-20260101T000000Z.auto.dump",
+            "investment-0.9.1-20260102T000000Z.auto.dump",
+            "investment-0.9.2-20260103T000000Z.auto.dump",
+            "investment-0.9.0-20250101T000000Z.dump",  # asked for by a person
+        ):
+            (backups / name).write_bytes(b"x")
+        self.docker.archive_images = ["installer-auth:1.1.0"]
+        (self.directory / "current" / "module.json").write_text(json.dumps({"version": "1.1.0"}))
+        MODULE.update(self.ctx(), Version.parse("1.0.0"))
+        left = sorted(p.name for p in backups.iterdir())
+        self.assertIn("investment-0.9.0-20250101T000000Z.dump", left)
+        self.assertNotIn("investment-0.9.0-20260101T000000Z.auto.dump", left)
+        self.assertNotIn("investment-0.9.1-20260102T000000Z.auto.dump", left)
+        self.assertIn("investment-0.9.2-20260103T000000Z.auto.dump", left)
+        self.assertEqual(len([n for n in left if n.endswith(".auto.dump")]), 2)
+
+    def test_an_update_removes_the_images_of_the_earlier_releases(self) -> None:
+        self.install()
+        old = self.state().image
+        (self.directory / "releases" / "0.9.0").mkdir(parents=True)
+        self.docker.images.update({old, "installer-auth:0.9.0"})
+        self.docker.archive_images = ["installer-auth:1.1.0"]
+        (self.directory / "current" / "module.json").write_text(json.dumps({"version": "1.1.0"}))
+        MODULE.update(self.ctx(), Version.parse("1.0.0"))
+        self.assertIn("installer-auth:1.1.0", self.docker.images)
+        self.assertNotIn(old, self.docker.images)
+        self.assertNotIn("installer-auth:0.9.0", self.docker.images)
+
+    def test_a_dump_asked_for_is_not_marked(self) -> None:
+        self.install()
+        state = self.state()
+        made = AuthService(self.ctx()).dump(state, state.version)
+        assert made is not None
+        self.assertNotIn(".auto", made.name)
 
     def test_a_failed_update_puts_the_old_definition_back(self) -> None:
         self.install()

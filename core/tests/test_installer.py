@@ -14,6 +14,7 @@ from testsupport.fake_database import (
 from testsupport.fake_docker import FakeDocker
 from testsupport.fake_release import ReleaseSpec
 
+from installer.backup import automatic_path
 from installer.docker import DockerError
 from installer.envconfig import DefaultEnvConfigurator
 from installer.envfile import read_env
@@ -316,13 +317,54 @@ class NewInstallTests(InstallerTestCase):
 
 
 class UpdateTests(InstallerTestCase):
+    def test_an_update_keeps_the_newest_automatic_backups_and_spares_the_rest(self) -> None:
+        self.install("0.1.0")
+        folder = self.target / "backups"
+        made = {
+            "auto-old": "investment-0.0.1-20260101T000000Z.auto.dump",
+            "auto-mid": "investment-0.0.2-20260102T000000Z.auto.dump",
+            "auto-new": "investment-0.0.3-20260103T000000Z.auto.dump",
+            "manual": "investment-0.0.1-20250101T000000Z.dump",  # a person's, or an old installer's
+            "restore": "investment-pre-restore-20250102T000000Z.dump",
+            "volume-old": "data-0.0.1-20260101T000000Z.auto.tar.gz",
+            "volume-new": "data-0.0.3-20260103T000000Z.auto.tar.gz",
+        }
+        for name in made.values():
+            (folder / name).write_bytes(b"x")
+        self.install("0.2.0", migrations=("m1", "m2"))
+        left = {p.name for p in folder.iterdir()}
+        # The new automatic backup and the newest one before it stay (keep = 2) ...
+        self.assertIn(made["auto-new"], left)
+        self.assertIn("investment-0.1.0", " ".join(left))
+        self.assertNotIn(made["auto-old"], left)
+        self.assertNotIn(made["auto-mid"], left)
+        # ... and what nobody marked is never touched by the count rule.
+        self.assertIn(made["manual"], left)
+        self.assertIn(made["restore"], left)
+        # A series with only old files of its own keeps its newest two.
+        self.assertIn(made["volume-old"], left)
+        self.assertIn(made["volume-new"], left)
+
+    def test_the_number_of_automatic_backups_is_set_in_deploy_json(self) -> None:
+        self.install("0.1.0", manifest_edits={"backups": {"keep": 1}})
+        folder = self.target / "backups"
+        for day in (1, 2):
+            (folder / f"investment-0.0.{day}-2026010{day}T000000Z.auto.dump").write_bytes(b"x")
+        self.install("0.2.0", migrations=("m1", "m2"), manifest_edits={"backups": {"keep": 1}})
+        left = sorted(p.name for p in folder.iterdir())
+        self.assertEqual(len(left), 1)
+        self.assertIn("investment-0.1.0", left[0])
+        self.assertTrue(left[0].endswith(".auto.dump"))
+
     def test_update_backs_up_and_switches(self) -> None:
         self.install("0.1.0")
         secret = self.env()["APIKEY_MASTER_SECRET"]
         result = self.install("0.2.0", migrations=("m1", "m2"))
         self.assertEqual(result.version, "0.2.0")
         self.assertEqual(self.db.calls, ["create", "backup:0.1.0"])
-        self.assertEqual(result.backup_path, self.db.backup_result)
+        assert self.db.backup_result is not None
+        self.assertEqual(result.backup_path, automatic_path(self.db.backup_result))
+        self.assertTrue(result.backup_path.exists())  # type: ignore[union-attr]
         t = self.target
         self.assertEqual((t / "current").resolve(), (t / "releases" / "0.2.0").resolve())
         info = load_install_info(t)

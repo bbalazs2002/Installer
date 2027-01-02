@@ -190,7 +190,7 @@ class AuthModule(Module):
         version = service.release_version()
         old_image = state.image
         image = service.load_image(version)
-        made = service.dump(state, state.version)
+        made = service.dump(state, state.version, automatic=True)
         if made is None:
             raise ModuleError("The backup of the auth database failed; nothing was changed.")
         env = service.env()
@@ -207,6 +207,7 @@ class AuthModule(Module):
             service.up(recreate=True)
             raise
         ctx.log.info(f"The auth service is now {version}.")
+        service.remove_old_images(image, old_image)
 
     def remove(self, ctx: ModuleContext, *, purge: bool, final_backup: Path | None) -> None:
         service = AuthService(ctx)

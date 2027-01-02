@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`auth` 1.2.1**: the dump the service makes before an update is marked as automatic and only
+  the newest two stay (a dump made with `installer auth backup` is never deleted by this); an
+  update also removes the images of the earlier releases. Works with installer 1.2.1 (on an older
+  one the dump stays unmarked and nothing is deleted).
+- **Core 1.2.1: fewer backups kept.** The backups the installer makes by itself before an update
+  are marked `.auto` (`<db>-<version>-<time>.auto.dump`) and only the newest N of each series
+  stay: `backups.keep` in `deploy.json`, default 2. Backups a person made (`installer backup`),
+  the ones made before a restore, the last copy at removal, and every backup made before this
+  version are never counted and never deleted by this rule. The rule of one year stays.
 - **`auth` 1.2.0** (needs installer 1.2.0, `api: 2`): the look of an application comes from its
   release. `modules.auth.branding.theme` names a `.tar.gz` release file with the style sheet, the
   logo and the fonts; the module reads it in memory (nothing is extracted; paths, links, sizes are

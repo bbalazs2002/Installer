@@ -1,6 +1,6 @@
 {
   "name": "auth",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "title": "Auth",
   "description": "The central login service: accounts with a password and an authenticator app, and a sign-in for every application that asks for it.",
   "api": 2,
